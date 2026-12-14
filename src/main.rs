@@ -318,6 +318,8 @@ struct App {
     scanning: bool,
     /// 是否已经至少扫过一次（false 时列表是空的，界面提示用户点「扫描」）
     started: bool,
+    /// 状态栏里「By cnscn」的范围，用来做悬停高亮
+    brand_rect: egui::Rect,
     scan_started: Instant,
     stats: Stats,
 
@@ -408,6 +410,7 @@ impl App {
             cancel: None,
             scanning: false,
             started: false,
+            brand_rect: egui::Rect::NOTHING,
             scan_started: Instant::now(),
             stats: Stats::default(),
             path_input: String::new(),
@@ -1871,18 +1874,30 @@ impl App {
                     ));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // 状态栏最右边一个小作者标记：点一下打开项目主页
+                    // 状态栏最右边一个小作者标记：平时灰、悬停变强调色 + 下划线，点开项目主页
+                    let hovered = ui
+                        .ctx()
+                        .pointer_hover_pos()
+                        .map(|p| self.brand_rect.contains(p))
+                        .unwrap_or(false);
+                    let color = if hovered { fg_accent(ui) } else { fg_dim(ui) };
+                    let mut text = RichText::new("By cnscn").size(12.0).color(color);
+                    if hovered {
+                        text = text.underline();
+                    }
                     let brand = ui
-                        .add(
-                            egui::Label::new(RichText::new("By cnscn").size(12.0).color(fg_dim(ui)))
-                                .sense(egui::Sense::click()),
-                        )
+                        .add(egui::Label::new(text).sense(egui::Sense::click()))
                         .on_hover_text(t(
                             lang,
                             "作者 cnscn · 点开项目主页",
                             "by cnscn · click to open the project page",
                         ))
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    self.brand_rect = brand.rect.expand2(egui::vec2(3.0, 2.0));
+                    if hovered {
+                        // 光标在标记上时逐帧重绘，移开/移入才不会有一帧的延迟
+                        ui.ctx().request_repaint();
+                    }
                     if brand.clicked() {
                         open_url("https://gitee.com/cnscn/whobig");
                     }
