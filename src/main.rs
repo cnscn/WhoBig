@@ -1874,28 +1874,56 @@ impl App {
                     ));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // 状态栏最右边一个小作者标记：平时灰、悬停变强调色 + 下划线，点开项目主页
+                    // 状态栏最右边一个小徽章：C 方块 + By Cnscn，悬停变亮，点开项目主页
+                    let accent = fg_accent(ui);
                     let hovered = ui
                         .ctx()
                         .pointer_hover_pos()
                         .map(|p| self.brand_rect.contains(p))
                         .unwrap_or(false);
-                    let color = if hovered { fg_accent(ui) } else { fg_dim(ui) };
-                    let mut text = RichText::new("By cnscn").size(12.0).color(color);
-                    if hovered {
-                        text = text.underline();
-                    }
+                    let (bg, border) = if hovered {
+                        (accent.gamma_multiply(0.28), accent)
+                    } else {
+                        (accent.gamma_multiply(0.13), accent.gamma_multiply(0.55))
+                    };
+                    let inner = egui::Frame::new()
+                        .fill(bg)
+                        .stroke(egui::Stroke::new(1.0, border))
+                        .corner_radius(9)
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            // 这里的 ui 继承外层的 right_to_left：先加文字（落最右），
+                            // 再加 C 方块（自动落到文字左侧），拼出来就是 [C] By Cnscn
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(RichText::new("By Cnscn").size(12.0).color(accent).strong());
+                                // 小方块里一个白色的 C，当作简易 logo
+                                let (box_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(13.0, 13.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(box_rect, 3.0, accent);
+                                ui.painter().text(
+                                    box_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "C",
+                                    egui::FontId::proportional(9.5),
+                                    egui::Color32::WHITE,
+                                );
+                            });
+                        });
+                    let rect = inner.response.rect.expand2(egui::vec2(1.0, 1.0));
+                    self.brand_rect = rect;
                     let brand = ui
-                        .add(egui::Label::new(text).sense(egui::Sense::click()))
+                        .interact(rect, ui.id().with("by_cnscn"), egui::Sense::click())
                         .on_hover_text(t(
                             lang,
                             "作者 cnscn · 点开项目主页",
                             "by cnscn · click to open the project page",
                         ))
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    self.brand_rect = brand.rect.expand2(egui::vec2(3.0, 2.0));
                     if hovered {
-                        // 光标在标记上时逐帧重绘，移开/移入才不会有一帧的延迟
+                        // 光标在徽章上时逐帧重绘，进出时不会有延迟
                         ui.ctx().request_repaint();
                     }
                     if brand.clicked() {
