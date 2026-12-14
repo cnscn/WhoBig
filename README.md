@@ -2,11 +2,11 @@
 
 See at a glance what's eating your Windows disk.
 
-Just double-click `whobig.exe` — it starts on the root of `C:\`. Use `Browse…` next to the path box to pick another folder (it scans right away).
+Just double-click `whobig.exe` — the path box is already `C:\`. Press `Scan` to start, or use `Browse…` to pick another folder (it scans right away).
 
 <img src="screenshots/window-en.png" width="900">
 
-Switch the UI language with `EN` / `中文` in the top-right corner.
+Switch the UI language with `EN` / `Chinese` in the top-right corner.
 
 
 ## ✨ Key Features

@@ -126,14 +126,13 @@ pub fn drive_info(path: &Path) -> Option<(u64, u64)> {
     let mut total: u64 = 0;
     let mut free_total: u64 = 0;
     let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            w.as_ptr(),
-            &mut free_to_caller,
-            &mut total,
-            &mut free_total,
-        )
+        GetDiskFreeSpaceExW(w.as_ptr(), &mut free_to_caller, &mut total, &mut free_total)
     };
-    if ok != 0 { Some((total, free_total)) } else { None }
+    if ok != 0 {
+        Some((total, free_total))
+    } else {
+        None
+    }
 }
 
 #[cfg(windows)]
@@ -281,8 +280,14 @@ pub fn delete_paths(paths: &[PathBuf], permanent: bool) -> (usize, Vec<String>) 
 
 #[cfg(windows)]
 fn clear_readonly(p: &Path) -> std::io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY, INVALID_FILE_ATTRIBUTES};
-    let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_READONLY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, SetFileAttributesW,
+    };
+    let wide: Vec<u16> = p
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         let a = GetFileAttributesW(wide.as_ptr());
         if a == INVALID_FILE_ATTRIBUTES {
@@ -303,8 +308,8 @@ use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
 fn recycle(paths: &[PathBuf]) -> Option<String> {
     use windows_sys::Win32::UI::Shell::{
-        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFileOperationW,
-        SHFILEOPSTRUCTW,
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
     };
     if paths.is_empty() {
         return None;
@@ -330,9 +335,7 @@ fn recycle(paths: &[PathBuf]) -> Option<String> {
         ));
     }
     if op.fAnyOperationsAborted != 0 {
-        return Some(
-            crate::i18n::t(lang, "操作被中断", "the operation was cancelled").to_string(),
-        );
+        return Some(crate::i18n::t(lang, "操作被中断", "the operation was cancelled").to_string());
     }
     None
 }
@@ -394,7 +397,11 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
         return Err(format!(
             "{} · {}",
             name,
-            t(lang, "是系统目录，本软件不允许删除", "is a system folder; WhoBig never deletes it")
+            t(
+                lang,
+                "是系统目录，本软件不允许删除",
+                "is a system folder; WhoBig never deletes it"
+            )
         ));
     }
 
@@ -461,9 +468,9 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
 
     // System Volume Information 里的任何东西（影子副本、USN 日志）也不碰
     let has_svi = p.components().any(|c| match c {
-        std::path::Component::Normal(s) => {
-            s.to_string_lossy().eq_ignore_ascii_case("System Volume Information")
-        }
+        std::path::Component::Normal(s) => s
+            .to_string_lossy()
+            .eq_ignore_ascii_case("System Volume Information"),
         _ => false,
     });
     if has_svi {

@@ -193,7 +193,9 @@ fn run(root: PathBuf, tx: Sender<Msg>, cancel: Arc<AtomicBool>, plan: Plan) {
     let mut recorded: Vec<(PathBuf, Entry)> = Vec::new();
 
     // 根目录自身也要有 mtime：整树扫描时 UI 已经建好根节点，这里只用来记录缓存
-    let root_mtime = std::fs::metadata(&root).map(|m| mtime_secs(&m)).unwrap_or(0);
+    let root_mtime = std::fs::metadata(&root)
+        .map(|m| mtime_secs(&m))
+        .unwrap_or(0);
     push_frame(
         &mut stack,
         plan.root_id,
@@ -202,7 +204,11 @@ fn run(root: PathBuf, tx: Sender<Msg>, cancel: Arc<AtomicBool>, plan: Plan) {
         &mut next_id,
         &mut batch,
         &mut totals,
-        if plan.use_cache { plan.cache.as_deref() } else { None },
+        if plan.use_cache {
+            plan.cache.as_deref()
+        } else {
+            None
+        },
         &mut hits,
         &mut hit_bytes,
     );
@@ -239,7 +245,11 @@ fn run(root: PathBuf, tx: Sender<Msg>, cancel: Arc<AtomicBool>, plan: Plan) {
                     &mut next_id,
                     &mut batch,
                     &mut totals,
-                    if plan.use_cache { plan.cache.as_deref() } else { None },
+                    if plan.use_cache {
+                        plan.cache.as_deref()
+                    } else {
+                        None
+                    },
                     &mut hits,
                     &mut hit_bytes,
                 );
@@ -366,7 +376,12 @@ fn push_frame(
                 // 不会为每个文件额外发起系统调用。
                 let meta = entry.metadata();
                 let (is_dir, size, mtime, link) = match &meta {
-                    Ok(m) => (m.is_dir(), if m.is_dir() { 0 } else { m.len() }, mtime_secs(m), is_reparse(m)),
+                    Ok(m) => (
+                        m.is_dir(),
+                        if m.is_dir() { 0 } else { m.len() },
+                        mtime_secs(m),
+                        is_reparse(m),
+                    ),
                     Err(_) => (false, 0, 0, false),
                 };
                 if meta.is_err() {
@@ -376,9 +391,7 @@ fn push_frame(
                 if is_dir {
                     let cid = *next_id;
                     // 目录的 LastWriteTime 没变 → 上次的体积仍然有效，整棵子树都不用进去
-                    if !link
-                        && let (Some(c), false) = (cache, mtime == 0)
-                    {
+                    if !link && let (Some(c), false) = (cache, mtime == 0) {
                         let child_path = path.join(&name_os);
                         if let Some(e) = c.get(&cache::key(&child_path)) {
                             if e.mtime == mtime {
