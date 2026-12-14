@@ -210,6 +210,23 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
     }
 }
 
+/// 用默认浏览器打开一个网址（作者的 Gitee / GitHub 主页用）
+pub fn open_url(url: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/c", "start", "", url]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+    }
+}
+
 /// 在资源管理器中打开目录，或选中某个文件
 pub fn open_in_explorer(path: &Path, select: bool) {
     #[cfg(windows)]

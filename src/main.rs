@@ -25,7 +25,7 @@ use model::{Node, Tree};
 use scan::{Cancel, Done, Item, Msg};
 use util::{
     delete_guard, delete_paths, drive_info, drives, fmt_count, fmt_size, fmt_time,
-    open_in_explorer, pick_folder, shrink, tz_offset_secs,
+    open_in_explorer, open_url, pick_folder, shrink, tz_offset_secs,
 };
 
 const DIM: Color32 = Color32::from_rgb(144, 152, 164);
@@ -1871,6 +1871,21 @@ impl App {
                     ));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // 状态栏最右边一个小作者标记：点一下打开项目主页
+                    let brand = ui
+                        .add(
+                            egui::Label::new(RichText::new("By cnscn").size(12.0).color(fg_dim(ui)))
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(t(
+                            lang,
+                            "作者 cnscn · 点开项目主页",
+                            "by cnscn · click to open the project page",
+                        ))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if brand.clicked() {
+                        open_url("https://gitee.com/cnscn/whobig");
+                    }
                     if let Some((total, free)) = self.disk {
                         ui.label(
                             RichText::new(fill(
