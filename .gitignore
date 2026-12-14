@@ -15,3 +15,5 @@ debug/
 # 本地工具脚本：引用了本机路径（令牌文件、release 产物），不进仓库
 push.ps1
 shot.ps1
+push-gitee.ps1
+dist/
