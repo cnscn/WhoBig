@@ -1467,17 +1467,7 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
-                // 名字和图标交给窗口标题栏，这里不再重复
-                let drives = self.drives.clone();
-                for d in drives {
-                    let label = d.trim_end_matches('\\').to_string();
-                    if ui
-                        .selectable_label(self.path_input.starts_with(&d), label)
-                        .clicked()
-                    {
-                        self.start_scan(PathBuf::from(&d));
-                    }
-                }
+                // 名字和图标交给窗口标题栏；盘符快捷按钮也不用了，路径行里直接输入或点「浏览」
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let theme_label = if self.dark_mode {
                         t(lang, "浅色主题", "Light theme")
