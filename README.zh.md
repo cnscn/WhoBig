@@ -4,7 +4,7 @@ Windows 谁吃了磁盘一眼就知道。
 
 双击 `whobig.exe` 即可，路径栏已填好 `C:\`，点「扫描」开始；点 `浏览…` 可以挑目录（选完直接扫）。
 
-<img src="screenshots/window-zh.png" width="900">
+<img src="screenshots/window-zh.png?v=3" width="900">
 
 界面右上角 `EN` / `CN` 一键切换。
 
