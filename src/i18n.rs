@@ -13,11 +13,12 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// 切换按钮上显示的「另一个语言」
+    /// 切换按钮上显示的「另一个语言」。
+    /// 两边都用拉丁字母（EN / CN），英文界面里不会突然冒出中文。
     pub fn toggle_label(self) -> &'static str {
         match self {
             Lang::Zh => "EN",
-            Lang::En => "中文",
+            Lang::En => "CN",
         }
     }
 
@@ -107,6 +108,7 @@ mod tests {
         assert_eq!(t(Lang::En, "名称", "Name"), "Name");
         assert_eq!(t(Lang::Zh, "名称", "Name"), "名称");
         assert_eq!(Lang::Zh.toggle_label(), "EN");
+        assert_eq!(Lang::En.toggle_label(), "CN");
     }
 
     #[test]

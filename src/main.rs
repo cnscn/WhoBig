@@ -1497,7 +1497,7 @@ impl App {
                         .on_hover_text(t(
                             lang,
                             "切换界面语言（中文 / English）",
-                            "Switch UI language (中文 / English)",
+                            "Switch UI language (EN / CN)",
                         ))
                         .clicked()
                     {
