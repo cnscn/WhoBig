@@ -17,3 +17,4 @@ push.ps1
 shot.ps1
 push-gitee.ps1
 dist/
+build.ps1

@@ -18,8 +18,11 @@ Windows 谁吃了磁盘一眼就知道。
 ## 🛠️构建
 
 ```
-cargo build --release    # 产物在 target\release\whobig.exe
+cargo build --release --features default-en   # 默认英文界面 → whobig.exe
+cargo build --release                          # 默认中文界面 → whobig-cn.exe
 ```
+
+两个都是单文件 exe，无运行时依赖。
 
 ## 📜 License
 MIT · 第三方组件与字体许可见 [THIRD-PARTY.md](THIRD-PARTY.md)
