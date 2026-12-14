@@ -360,8 +360,6 @@ struct App {
     refreshed_at: Option<Instant>,
     /// 重扫后按名字恢复的选择
     restore_sel: Option<Vec<String>>,
-    /// 工具栏上的小图标
-    logo_tex: Option<egui::TextureHandle>,
     /// 界面语言（中 / 英），工具栏右上角切换
     lang: Lang,
     /// 窗口标题已经按哪个语言设置过（切换语言时用来只发一次 ViewportCommand）
@@ -436,7 +434,6 @@ impl App {
             auto_refresh: true,
             refreshed_at: None,
             restore_sel: None,
-            logo_tex: None,
             lang: Lang::Zh,
             title_lang: None,
         }
@@ -1470,28 +1467,7 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
-                self.ensure_logo(ui.ctx());
-                if let Some(tex) = self.logo_tex.clone() {
-                    ui.add(
-                        egui::Image::new(egui::load::SizedTexture::new(
-                            tex.id(),
-                            egui::vec2(22.0, 22.0),
-                        ))
-                        .corner_radius(5),
-                    )
-                    .on_hover_text(t(
-                        lang,
-                        "WhoBig —— 谁占得大",
-                        "WhoBig — who's taking all the space",
-                    ));
-                }
-                ui.label(RichText::new("WhoBig").strong().size(17.0).color(fg_accent(ui)));
-                ui.label(
-                    RichText::new(t(lang, "谁占得大", "disk space finder"))
-                        .size(12.0)
-                        .color(fg_dim(ui)),
-                );
-                ui.separator();
+                // 名字和图标交给窗口标题栏，这里不再重复
                 let drives = self.drives.clone();
                 for d in drives {
                     let label = d.trim_end_matches('\\').to_string();
@@ -2016,19 +1992,6 @@ impl App {
                 (self.stats.bytes as f32 / used).clamp(0.0, 1.0)
             }
             _ => 0.0,
-        }
-    }
-
-    /// 工具栏左上角的卡通胖子图标（懒加载）
-    fn ensure_logo(&mut self, ctx: &egui::Context) {
-        if self.logo_tex.is_some() {
-            return;
-        }
-        if let Ok(img) = image::load_from_memory(ICON_PNG) {
-            let rgba = img.to_rgba8();
-            let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-            let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
-            self.logo_tex = Some(ctx.load_texture("whobig_logo", ci, egui::TextureOptions::LINEAR));
         }
     }
 
