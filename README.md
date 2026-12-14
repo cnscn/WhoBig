@@ -1,17 +1,27 @@
-# WhoBig 谁占得大
+# 💪WhoBig
 
-Windows 谁吃了磁盘一眼就知道。
+See at a glance what's eating your Windows disk.
 
-双击 `whobig.exe` 即可，默认扫 C 盘根目录；路径那一栏点 `浏览…` 可以挑目录（选完直接扫）。
+Just double-click `whobig.exe` — it starts on the root of `C:\`. Use `Browse…` next to the path box to pick another folder (it scans right away).
 
-<img src="screenshots/window-zh.png" width="900">
+<img src="screenshots/window-en.png" width="900">
 
-界面右上角 `EN` / `中文` 一键切换。
+Switch the UI language with `EN` / `中文` in the top-right corner.
 
-## 构建
+
+## ✨ Key Features
+
+   - 🦀 Powered by Rust: Memory-safe, multi-threaded, and lightning-fast. No more lag.
+   - 🛡️ Delete Guard: Enterprise-grade protection. Strictly prevents accidental deletion of system-critical paths (Windows, Program Files, boot files, etc.).
+   - ⚡ Smart Caching: LastWriteTime-aware. Subsequent scans complete in milliseconds.
+   -  🧪 Rock-Solid Quality: Core logic fully covered by unit tests.
+
+
+## 🛠️Build
 
 ```
-cargo build --release    # 产物在 target\release\whobig.exe
+cargo build --release    # output: target\release\whobig.exe
 ```
 
-MIT · 第三方组件与字体许可见 [THIRD-PARTY.md](THIRD-PARTY.md)
+## 📜 License
+MIT · third-party components and font licences: [THIRD-PARTY.md](THIRD-PARTY.md)
