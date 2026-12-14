@@ -1,0 +1,11 @@
+# 项目本地源替换（只影响本工程，不改全局 cargo 配置）
+# 说明：北外/清华/南大镜像的索引可用，但 dl 都指向 static.crates.io，
+# 本机实测该域名只有 ~10KB/s；rsproxy 实测 ~3MB/s，故用它拉取 crate 包。
+[source.crates-io]
+replace-with = "rsproxy"
+
+[source.rsproxy]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[net]
+retry = 5
