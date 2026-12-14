@@ -1927,7 +1927,7 @@ impl App {
                         ui.ctx().request_repaint();
                     }
                     if brand.clicked() {
-                        open_url("https://gitee.com/cnscn/whobig");
+                        open_url("https://github.com/cnscn/WhoBig");
                     }
                     if let Some((total, free)) = self.disk {
                         ui.label(
