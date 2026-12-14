@@ -18,11 +18,11 @@ Just double-click `whobig.exe` — the path box is already `C:\`. Press `Scan` t
 ## 🛠️Build
 
 ```
-cargo build --release --features default-en   # English UI by default  → whobig.exe
-cargo build --release                          # Chinese UI by default  → whobig-cn.exe
+cargo build --release --features default-en   # English UI by default → dist\en\whobig.exe
+cargo build --release                          # Chinese UI by default → dist\cn\whobig.exe
 ```
 
-Both are single-file executables with no runtime dependencies.
+Same `whobig.exe` name in both folders, only the default language differs. Single-file executables with no runtime dependencies, and no console window when launched.
 
 ## 📜 License
 MIT · third-party components and font licences: [THIRD-PARTY.md](THIRD-PARTY.md)

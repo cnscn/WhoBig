@@ -6,6 +6,10 @@
 //! * 勾选框 + Ctrl 点选（增删）+ Shift 点选（连选）批量操作
 //! * 「空间大户」侧栏一键找出子树里最大的单个文件
 
+// 发行版是 GUI 程序：双击不弹黑色控制台窗口。
+// （debug 构建保留控制台，方便看 println 的调试输出）
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod cache;
 mod i18n;
 mod model;
@@ -104,6 +108,17 @@ fn lang_from_args(args: &[String]) -> Lang {
 }
 
 fn cli_scan(path: PathBuf, use_cache: bool) {
+    // release 版是没有控制台的 GUI 子系统程序，--cli 时得先挂到启动它的控制台，
+    // 否则 println! 没地方输出。
+    #[cfg(all(windows, not(debug_assertions)))]
+    unsafe {
+        unsafe extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+
     let mut app = App::blank();
     app.start_scan_opt(path, use_cache);
     while app.scanning {
