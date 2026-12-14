@@ -15,7 +15,7 @@ mod util;
 use eframe::egui;
 use egui::{Align, Color32, CornerRadius, Key, Layout, RichText, Sense, TextStyle};
 use egui_extras::{Column, TableBuilder};
-use i18n::{fill, t, Lang};
+use i18n::{Lang, fill, t};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use model::{Node, Tree};
 use scan::{Cancel, Done, Item, Msg};
 use util::{
-    delete_guard, delete_paths, drive_info, drives, fmt_count, fmt_size, fmt_time, open_in_explorer,
-    pick_folder, shrink, tz_offset_secs,
+    delete_guard, delete_paths, drive_info, drives, fmt_count, fmt_size, fmt_time,
+    open_in_explorer, pick_folder, shrink, tz_offset_secs,
 };
 
 const DIM: Color32 = Color32::from_rgb(144, 152, 164);
@@ -61,15 +61,16 @@ fn main() -> eframe::Result<()> {
     }
 
     // 界面语言先定下来：窗口标题要用，App 里的占位文案也要用
-    let lang = if args.iter().any(|a| a == "--en" || a == "--english") {
-        Lang::En
-    } else {
-        Lang::Zh
-    };
+    // 命令行 --en / --zh 优先；否则看编译时特性 default-en（发行版可以选默认英文）
+    let lang = lang_from_args(&args);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1340.0, 850.0])
         .with_min_inner_size([960.0, 620.0])
-        .with_title(t(lang, "WhoBig · 谁占得大", "WhoBig · who's taking the space"));
+        .with_title(t(
+            lang,
+            "WhoBig · 谁占得大",
+            "WhoBig · who's taking the space",
+        ));
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -87,6 +88,19 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(App::new()))
         }),
     )
+}
+
+/// 界面语言从命令行与编译特性推出来：`--en` / `--zh` 优先，其次看 `default-en` 特性。
+fn lang_from_args(args: &[String]) -> Lang {
+    if args.iter().any(|a| a == "--en" || a == "--english") {
+        Lang::En
+    } else if args.iter().any(|a| a == "--zh" || a == "--chinese") {
+        Lang::Zh
+    } else if cfg!(feature = "default-en") {
+        Lang::En
+    } else {
+        Lang::Zh
+    }
 }
 
 fn cli_scan(path: PathBuf, use_cache: bool) {
@@ -129,10 +143,7 @@ fn cli_scan(path: PathBuf, use_cache: bool) {
 
     let mut rows: Vec<u32> = root.children.clone();
     rows.sort_by_key(|id| std::cmp::Reverse(app.tree.get(*id).size));
-    println!(
-        "{:<44} {:>12} {:>8}  {}",
-        "name", "size", "share", "files"
-    );
+    println!("{:<44} {:>12} {:>8}  {}", "name", "size", "share", "files");
     println!("{}", "-".repeat(84));
     for id in rows.iter().take(25) {
         let n = app.tree.get(*id);
@@ -433,12 +444,9 @@ impl App {
 
     fn new() -> Self {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        // 界面语言：默认中文，`--en` 直接起英文版（要在造 App 之前定下来，占位文案用得到）
-        let lang = if args.iter().any(|a| a == "--en" || a == "--english") {
-            Lang::En
-        } else {
-            Lang::Zh
-        };
+        // 界面语言：命令行 --en / --zh 优先；都不给就看编译特性 default-en
+        // （要在造 App 之前定下来，占位文案用得到）
+        let lang = lang_from_args(&args);
         i18n::set_current(lang);
         let mut app = App::blank();
         app.lang = lang;
@@ -678,7 +686,8 @@ impl App {
                 node.cached = cached;
                 self.tree.push(node);
                 let hit = parent == self.current
-                    && self.pending_select.as_deref() == Some(self.tree.nodes[id as usize].name.as_str());
+                    && self.pending_select.as_deref()
+                        == Some(self.tree.nodes[id as usize].name.as_str());
                 if hit {
                     self.sel.clear();
                     self.sel.insert(id);
@@ -1193,12 +1202,9 @@ impl App {
                 .color(fg_warn(ui)),
             );
             ui.label(
-                RichText::new(fill(
-                    t(lang, "合计 {}", "Total {}"),
-                    &[&fmt_size(total)],
-                ))
-                .size(12.5)
-                .color(fg_dim(ui)),
+                RichText::new(fill(t(lang, "合计 {}", "Total {}"), &[&fmt_size(total)]))
+                    .size(12.5)
+                    .color(fg_dim(ui)),
             );
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
@@ -1207,10 +1213,14 @@ impl App {
                 .show(ui, |ui| {
                     for (p, s) in items.iter().take(200) {
                         ui.label(
-                            RichText::new(format!("{}   {}", fmt_size(*s), shrink(&p.display().to_string(), 62)))
-                                .monospace()
-                                .size(11.5)
-                                .color(fg_name(ui, false)),
+                            RichText::new(format!(
+                                "{}   {}",
+                                fmt_size(*s),
+                                shrink(&p.display().to_string(), 62)
+                            ))
+                            .monospace()
+                            .size(11.5)
+                            .color(fg_name(ui, false)),
                         );
                     }
                     if items.len() > 200 {
@@ -1241,17 +1251,15 @@ impl App {
                     t(lang, "移到回收站", "Move to Recycle Bin")
                 };
                 if ui
-                    .add(egui::Button::new(
-                        RichText::new(label).color(Color32::WHITE).strong(),
-                    ).fill(Color32::from_rgb(200, 66, 54)))
+                    .add(
+                        egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
+                            .fill(Color32::from_rgb(200, 66, 54)),
+                    )
                     .clicked()
                 {
                     do_delete = true;
                 }
-                if ui
-                    .button(t(lang, "取消（Esc）", "Cancel (Esc)"))
-                    .clicked()
-                {
+                if ui.button(t(lang, "取消（Esc）", "Cancel (Esc)")).clicked() {
                     cancel = true;
                 }
                 ui.label(
@@ -1317,7 +1325,12 @@ impl App {
             rows.retain(|id| nodes[*id as usize].is_dir);
         }
         if !key.filter.is_empty() {
-            rows.retain(|id| nodes[*id as usize].name.to_lowercase().contains(&key.filter));
+            rows.retain(|id| {
+                nodes[*id as usize]
+                    .name
+                    .to_lowercase()
+                    .contains(&key.filter)
+            });
         }
         if self.min_size > 0 {
             // 还没统计完的目录先留着，否则会「先消失再冒出来」
@@ -1358,13 +1371,9 @@ impl App {
                     let na = &nodes[*a as usize];
                     let nb = &nodes[*b as usize];
                     let (ca, cb) = (na.files + na.dirs, nb.files + nb.dirs);
-                    na.is_pending_dir().cmp(&nb.is_pending_dir()).then_with(|| {
-                        if desc {
-                            cb.cmp(&ca)
-                        } else {
-                            ca.cmp(&cb)
-                        }
-                    })
+                    na.is_pending_dir()
+                        .cmp(&nb.is_pending_dir())
+                        .then_with(|| if desc { cb.cmp(&ca) } else { ca.cmp(&cb) })
                 });
             }
             SortKey::Modified => {
@@ -2043,7 +2052,10 @@ impl App {
                     );
                 });
                 ui.horizontal(|ui| {
-                    if ui.button(t(lang, "扫描当前目录", "Scan this folder")).clicked() {
+                    if ui
+                        .button(t(lang, "扫描当前目录", "Scan this folder"))
+                        .clicked()
+                    {
                         self.compute_top();
                     }
                     if self.top_files.is_some() && ui.button(t(lang, "清除", "Clear")).clicked() {
@@ -2057,7 +2069,10 @@ impl App {
                 if let Some((root_id, list)) = &self.top_files {
                     let root_path = self.tree.path_of(*root_id);
                     if list.is_empty() {
-                        ui.label(RichText::new(t(lang, "这里没有文件", "No files here")).color(fg_dim(ui)));
+                        ui.label(
+                            RichText::new(t(lang, "这里没有文件", "No files here"))
+                                .color(fg_dim(ui)),
+                        );
                     }
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -2601,7 +2616,12 @@ impl eframe::App for App {
         if self.title_lang != Some(self.lang) {
             self.title_lang = Some(self.lang);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(
-                t(self.lang, "WhoBig · 谁占得大", "WhoBig · who's taking the space").to_string(),
+                t(
+                    self.lang,
+                    "WhoBig · 谁占得大",
+                    "WhoBig · who's taking the space",
+                )
+                .to_string(),
             ));
         }
         self.drain(6);
@@ -2775,16 +2795,27 @@ fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32) {
             } else {
                 fill.min.y + fill.height() * t1 + 0.7
             };
-            let band = egui::Rect::from_min_max(egui::pos2(fill.min.x, y0), egui::pos2(fill.max.x, y1));
+            let band =
+                egui::Rect::from_min_max(egui::pos2(fill.min.x, y0), egui::pos2(fill.max.x, y1));
             let c = if t0 < 0.5 {
                 lerp_color(top_c, mid_c, t0 * 2.0)
             } else {
                 lerp_color(mid_c, bot_c, (t0 - 0.5) * 2.0)
             };
             let cr = if i == 0 {
-                CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }
+                CornerRadius {
+                    nw: 5,
+                    ne: 5,
+                    sw: 0,
+                    se: 0,
+                }
             } else if i + 1 == BANDS {
-                CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 }
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 5,
+                    se: 5,
+                }
             } else {
                 CornerRadius::ZERO
             };
@@ -2796,14 +2827,22 @@ fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32) {
             egui::pos2(fill.min.x + 3.0, fill.min.y + 1.4),
             egui::pos2((fill.max.x - 3.0).max(fill.min.x + 4.0), fill.min.y + 2.6),
         );
-        p.rect_filled(shine, CornerRadius::same(1), Color32::from_rgba_unmultiplied(255, 255, 255, 130));
+        p.rect_filled(
+            shine,
+            CornerRadius::same(1),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 130),
+        );
         // 右端一道暗边，做出「凸起」的收口
         if fill.width() > 8.0 {
             let edge = egui::Rect::from_min_max(
                 egui::pos2(fill.max.x - 1.4, fill.min.y + 2.0),
                 egui::pos2(fill.max.x, fill.max.y - 2.0),
             );
-            p.rect_filled(edge, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 60, 20, 70));
+            p.rect_filled(
+                edge,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 60, 20, 70),
+            );
         }
     }
 
@@ -3073,7 +3112,9 @@ mod tests {
         root.done = true;
         app.tree.push(root);
 
-        let (dir, name) = app.root_parent_target().expect("should resolve the parent folder");
+        let (dir, name) = app
+            .root_parent_target()
+            .expect("should resolve the parent folder");
         assert_eq!(dir.display().to_string(), "C:\\Windows");
         assert_eq!(name.as_deref(), Some("System32"));
 
@@ -3132,7 +3173,10 @@ mod tests {
         let size1 = first.tree.get(0).size;
         assert_eq!(size1, 3500);
         assert_eq!(first.cache_hits, 0, "no cache available on the first run");
-        assert!(cache_file.exists(), "the first scan should write a cache file");
+        assert!(
+            cache_file.exists(),
+            "the first scan should write a cache file"
+        );
         assert_eq!(first.tree.get(0).files, 3);
 
         // 第二次：目录 mtime 全都没变，应该整棵子树都走缓存
@@ -3141,18 +3185,28 @@ mod tests {
         second.start_scan_full(base.clone(), true, Some(cache_file.clone()));
         pump(&mut second);
         assert!(second.cache_hits > 0, "the second run should hit the cache");
-        assert_eq!(second.tree.get(0).size, size1, "size must match when the cache is reused");
+        assert_eq!(
+            second.tree.get(0).size,
+            size1,
+            "size must match when the cache is reused"
+        );
         assert_eq!(second.tree.get(0).files, 3);
         // 根下的 a 目录应该是「体积已知、明细未展开」的缓存节点
         let a_id = second.tree.get(0).children[0];
         let a = second.tree.get(a_id);
         assert!(a.cached, "a should be marked as cached");
-        assert!(a.children.is_empty(), "cache-hit nodes keep their children lazy");
+        assert!(
+            a.children.is_empty(),
+            "cache-hit nodes keep their children lazy"
+        );
 
         // 展开它：只扫这一层，明细应补上
         second.expand_dir(a_id);
         pump(&mut second);
-        assert!(!second.tree.get(a_id).children.is_empty(), "children should appear after expanding");
+        assert!(
+            !second.tree.get(a_id).children.is_empty(),
+            "children should appear after expanding"
+        );
         assert!(!second.tree.get(a_id).cached);
     }
 
@@ -3217,7 +3271,10 @@ mod tests {
             .iter()
             .map(|c| app.tree.get(*c).name.clone())
             .collect();
-        assert!(!names.contains(&"big".to_string()), "the deleted folder should be gone: {names:?}");
+        assert!(
+            !names.contains(&"big".to_string()),
+            "the deleted folder should be gone: {names:?}"
+        );
         assert!(names.contains(&"keep".to_string()));
         assert_eq!(app.tree.get(app.current).size, 128);
         let _ = std::fs::remove_dir_all(&base);
@@ -3225,10 +3282,22 @@ mod tests {
 
     #[test]
     fn delete_guard_blocks_roots_and_system_dirs() {
-        assert!(delete_guard(std::path::Path::new("C:\\")).is_err(), "a drive root must not be deletable");
-        assert!(delete_guard(std::path::Path::new("C:\\Windows")).is_err(), "system folders must be blocked");
-        assert!(delete_guard(std::path::Path::new("relative\\x")).is_err(), "relative paths must be blocked");
-        assert!(delete_guard(std::path::Path::new("C:\\__no_such_path_9f3__")).is_err(), "missing paths must be blocked");
+        assert!(
+            delete_guard(std::path::Path::new("C:\\")).is_err(),
+            "a drive root must not be deletable"
+        );
+        assert!(
+            delete_guard(std::path::Path::new("C:\\Windows")).is_err(),
+            "system folders must be blocked"
+        );
+        assert!(
+            delete_guard(std::path::Path::new("relative\\x")).is_err(),
+            "relative paths must be blocked"
+        );
+        assert!(
+            delete_guard(std::path::Path::new("C:\\__no_such_path_9f3__")).is_err(),
+            "missing paths must be blocked"
+        );
         // Windows 里面的任何东西都不许删
         assert!(
             delete_guard(std::path::Path::new("C:\\Windows\\System32")).is_err(),
@@ -3239,8 +3308,14 @@ mod tests {
             "files under Windows must not be deletable"
         );
         // 盘符根下的系统文件
-        assert!(delete_guard(std::path::Path::new("C:\\pagefile.sys")).is_err(), "the page file must not be deletable");
-        assert!(delete_guard(std::path::Path::new("C:\\bootmgr")).is_err(), "boot files must not be deletable");
+        assert!(
+            delete_guard(std::path::Path::new("C:\\pagefile.sys")).is_err(),
+            "the page file must not be deletable"
+        );
+        assert!(
+            delete_guard(std::path::Path::new("C:\\bootmgr")).is_err(),
+            "boot files must not be deletable"
+        );
         // 程序自己所在的目录链
         let exe = std::env::current_exe().unwrap();
         assert!(
@@ -3266,12 +3341,18 @@ mod tests {
         // 当前目录本身不许删
         let cur = app.current;
         app.ask_delete(vec![cur]);
-        assert!(app.pending_delete.is_none(), "the current folder must not reach the confirm dialog");
+        assert!(
+            app.pending_delete.is_none(),
+            "the current folder must not reach the confirm dialog"
+        );
 
         // 子项可以进确认框
         let child = app.tree.get(cur).children[0];
         app.ask_delete(vec![child]);
-        let req = app.pending_delete.as_ref().expect("a confirm dialog should appear");
+        let req = app
+            .pending_delete
+            .as_ref()
+            .expect("a confirm dialog should appear");
         assert_eq!(req.items.len(), 1);
         assert_eq!(req.items[0].0, base.join("inner"));
         app.pending_delete = None;
@@ -3285,10 +3366,7 @@ mod tests {
         std::fs::write(base.join("d").join("x.bin"), vec![0u8; 128]).unwrap();
         std::fs::write(base.join("f.bin"), vec![0u8; 128]).unwrap();
 
-        let (ok, errs) = util::delete_paths(
-            &[base.join("d"), base.join("f.bin")],
-            true,
-        );
+        let (ok, errs) = util::delete_paths(&[base.join("d"), base.join("f.bin")], true);
         assert_eq!(ok, 2, "everything should be deleted: {errs:?}");
         assert!(errs.is_empty());
         assert!(!base.join("d").exists());
@@ -3328,8 +3406,16 @@ mod tests {
         // 单目录「对冲缓存」：忽略缓存重算 a
         app.recompute_dir(a_id);
         pump(&mut app);
-        assert_eq!(app.tree.get(a_id).size, 1500, "a should carry the new size after recount");
-        assert_eq!(app.tree.get(0).size, 1500, "the root total must follow the delta");
+        assert_eq!(
+            app.tree.get(a_id).size,
+            1500,
+            "a should carry the new size after recount"
+        );
+        assert_eq!(
+            app.tree.get(0).size,
+            1500,
+            "the root total must follow the delta"
+        );
         assert_eq!(app.tree.get(a_id).files, 2);
         assert!(!app.tree.get(a_id).cached);
         // 新值应该已经写回缓存
@@ -3362,7 +3448,12 @@ mod tests {
         for (k, e) in cache::load(&cache_file) {
             let p = std::path::PathBuf::from(&k);
             if p.exists() {
-                assert_eq!(e.size, dir_size(&p), "an unfinished folder leaked into the cache: {}", k);
+                assert_eq!(
+                    e.size,
+                    dir_size(&p),
+                    "an unfinished folder leaked into the cache: {}",
+                    k
+                );
             }
         }
     }
@@ -3381,7 +3472,10 @@ mod tests {
                     heat(frac),
                 );
             });
-            assert!(!out.shapes.is_empty(), "the progress bar should emit shapes");
+            assert!(
+                !out.shapes.is_empty(),
+                "the progress bar should emit shapes"
+            );
         }
     }
 
@@ -3443,7 +3537,10 @@ mod tests {
     #[test]
     fn path_of_rebuilds_full_path() {
         let app = mock_app();
-        assert_eq!(app.tree.path_of(5).display().to_string(), "C:\\demo\\big_dir\\inner.bin");
+        assert_eq!(
+            app.tree.path_of(5).display().to_string(),
+            "C:\\demo\\big_dir\\inner.bin"
+        );
     }
 
     #[test]
@@ -3472,10 +3569,7 @@ mod tests {
                 Msg::Items(items) => {
                     for item in items {
                         if let Item::Size {
-                            id: 0,
-                            size,
-                            files,
-                            ..
+                            id: 0, size, files, ..
                         } = item
                         {
                             total = Some((size, files));

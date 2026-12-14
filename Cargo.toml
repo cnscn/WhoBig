@@ -28,6 +28,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell_Common",
 ] }
 
+[features]
+default = []
+# 发行版可选：界面默认英文（cargo build --release --features default-en）
+# 不带这个特性时默认中文，命令行 --en / --zh 仍可强制指定。
+default-en = []
+
 [profile.release]
 opt-level = 3
 lto = "thin"
