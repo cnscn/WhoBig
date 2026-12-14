@@ -17,7 +17,7 @@ use egui::{Align, Color32, CornerRadius, Key, Layout, RichText, Sense, TextStyle
 use egui_extras::{Column, TableBuilder};
 use i18n::{Lang, fill, t};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -316,6 +316,8 @@ struct App {
     rx: Option<Receiver<Msg>>,
     cancel: Option<Cancel>,
     scanning: bool,
+    /// 是否已经至少扫过一次（false 时列表是空的，界面提示用户点「扫描」）
+    started: bool,
     scan_started: Instant,
     stats: Stats,
 
@@ -405,6 +407,7 @@ impl App {
             rx: None,
             cancel: None,
             scanning: false,
+            started: false,
             scan_started: Instant::now(),
             stats: Stats::default(),
             path_input: String::new(),
@@ -450,23 +453,25 @@ impl App {
         app.dark_mode = args.iter().any(|a| a == "--dark");
         let no_cache = args.iter().any(|a| a == "--no-cache");
         let drives = app.drives.clone();
-        let start = args
+        // 默认路径：C 盘根目录（「C 盘满了」是最常见的场景），没有 C 就用第一个盘
+        let default_root = drives
             .iter()
-            .find(|a| !a.starts_with("--"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                // 默认直接扫 C 盘根目录：最常见的使用场景就是「C 盘满了」
-                for d in &drives {
-                    if d.eq_ignore_ascii_case("C:\\") {
-                        return PathBuf::from(d);
-                    }
-                }
-                drives
-                    .first()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("."))
-            });
-        app.start_scan_opt(start, !no_cache);
+            .find(|d| d.eq_ignore_ascii_case("C:\\"))
+            .or_else(|| drives.first())
+            .cloned()
+            .unwrap_or_else(|| ".".to_string());
+        match args.iter().find(|a| !a.starts_with("--")) {
+            // 命令行给了目录：直接开扫（--cli / 截图脚本都靠这个）
+            Some(arg) => app.start_scan_opt(PathBuf::from(arg), !no_cache),
+            // 没给：只把默认盘符填进路径栏、摆一个空根节点，等用户点「扫描」或选目录再动手
+            None => {
+                let mut root = Node::new(default_root.clone(), None, true);
+                root.done = false;
+                app.tree.push(root);
+                app.disk = drive_info(Path::new(&default_root));
+                app.path_input = default_root;
+            }
+        }
         // 自测/截图用：直接弹一个假目标的删除确认框，不碰真实文件
         if args.iter().any(|a| a == "--demo-delete") {
             let items = vec![
@@ -527,6 +532,7 @@ impl App {
         self.disk = drive_info(&path);
         self.path_input = display;
         self.scanning = true;
+        self.started = true;
         self.scan_started = Instant::now();
         self.pending_select = None;
         self.expanding = false;
@@ -2092,7 +2098,13 @@ impl App {
             if rows.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(70.0);
-                    let text = if cached_here {
+                    let text = if !self.started {
+                        t(
+                            lang,
+                            "点「扫描」开始，或用「浏览…」选个目录（选了会自动扫）",
+                            "Click “Scan” to start, or pick a folder with “Browse…” (it scans right away)",
+                        )
+                    } else if cached_here {
                         t(
                             lang,
                             "这层的体积来自缓存，明细还没展开",
