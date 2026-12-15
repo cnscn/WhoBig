@@ -1,5 +1,6 @@
-//! 与界面无关的小工具：大小/数量/时间格式化、盘符枚举、磁盘容量、资源管理器跳转。
+//! Small helpers with no UI: size/count/time formatting, drive enumeration, disk capacity, Explorer jumps.
 
+use crate::i18n::{self, Text};
 use std::path::{Path, PathBuf};
 
 const KB: f64 = 1024.0;
@@ -44,7 +45,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// seconds 为 UTC 秒；tz 为本地相对 UTC 的偏移秒数
+/// `seconds` are UTC seconds; `tz` is the local offset from UTC in seconds
 pub fn fmt_time(secs_utc: u64, tz: i64) -> String {
     if secs_utc == 0 {
         return "—".to_string();
@@ -75,13 +76,13 @@ pub fn shrink(text: &str, max_chars: usize) -> String {
     format!("…{}", tail)
 }
 
-/// 本地时区相对 UTC 的偏移（秒，东八区 = 28800）
+/// Local time-zone offset from UTC in seconds (UTC+8 = 28800)
 #[cfg(windows)]
 pub fn tz_offset_secs() -> i64 {
     use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
     let state = unsafe { GetTimeZoneInformation(&mut tz) };
-    // UTC = 本地时间 + Bias，故本地偏移为 -Bias
+    // UTC = local + Bias, so the local offset is -Bias
     let mut bias = tz.Bias as i64;
     if state == 2 {
         // TIME_ZONE_ID_DAYLIGHT
@@ -95,7 +96,7 @@ pub fn tz_offset_secs() -> i64 {
     0
 }
 
-/// 枚举本机盘符，形如 "C:\"
+/// Enumerate this machine's drives as "C:\\"
 #[cfg(windows)]
 pub fn drives() -> Vec<String> {
     use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
@@ -115,7 +116,7 @@ pub fn drives() -> Vec<String> {
     vec!["/".to_string()]
 }
 
-/// 返回 (总容量, 可用空间) 字节
+/// Returns (total bytes, free bytes)
 #[cfg(windows)]
 pub fn drive_info(path: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -150,7 +151,7 @@ pub fn drive_info(_path: &Path) -> Option<(u64, u64)> {
     None
 }
 
-/// 目录（或文件）自身的 LastWriteTime，秒。用来发现「外面有人动过这个目录」。
+/// The folder's (or file's) own LastWriteTime in seconds; detects "something outside touched this folder".
 pub fn dir_mtime(path: &Path) -> Option<u64> {
     std::fs::metadata(path)
         .ok()
@@ -159,8 +160,8 @@ pub fn dir_mtime(path: &Path) -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
-/// 弹系统「浏览文件夹」对话框让用户挑一个目录（省得手打路径）。
-/// 用户取消返回 None。必须在 UI 线程调用。
+/// Show the system "browse for folder" dialog so the user can pick a folder (no typing paths).
+/// Returns None when the user cancels. Must be called on the UI thread.
 pub fn pick_folder(title: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -172,7 +173,7 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
         let mut title_w: Vec<u16> = title.encode_utf16().collect();
         title_w.push(0);
         let mut name_buf = [0u16; 260];
-        // pidlRoot / hwndOwner 都给 null：不指定根、不挂在某个窗口上，由系统自己定位
+        // pidlRoot / hwndOwner are null: no fixed root, not owned by a window, the system positions it
         let mut bi = BROWSEINFOW {
             hwndOwner: std::ptr::null_mut(),
             pidlRoot: std::ptr::null_mut(),
@@ -186,7 +187,7 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
         unsafe {
             let pidl = SHBrowseForFolderW(&mut bi);
             if pidl.is_null() {
-                return None; // 取消
+                return None; // cancelled
             }
             let mut buf = [0u16; 32768];
             let ok = SHGetPathFromIDListW(pidl, buf.as_mut_ptr());
@@ -210,7 +211,7 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
     }
 }
 
-/// 用默认浏览器打开一个网址（作者的 Gitee / GitHub 主页用）
+/// Open a URL in the default browser (used by the author's Gitee / GitHub page)
 pub fn open_url(url: &str) {
     #[cfg(windows)]
     {
@@ -227,7 +228,7 @@ pub fn open_url(url: &str) {
     }
 }
 
-/// 在资源管理器中打开目录，或选中某个文件
+/// Open a folder in Explorer, or select a specific file
 pub fn open_in_explorer(path: &Path, select: bool) {
     #[cfg(windows)]
     {
@@ -248,8 +249,8 @@ pub fn open_in_explorer(path: &Path, select: bool) {
     }
 }
 
-/// 删除一组路径：`permanent = false` 走回收站（可还原），true 直接删。
-/// 返回 (成功数, 失败说明)。
+/// Delete a set of paths: `permanent = false` sends them to the Recycle Bin (restorable), true deletes.
+/// Returns (success count, failure notes).
 pub fn delete_paths(paths: &[PathBuf], permanent: bool) -> (usize, Vec<String>) {
     let mut ok = 0usize;
     let mut errs: Vec<String> = Vec::new();
@@ -258,7 +259,7 @@ pub fn delete_paths(paths: &[PathBuf], permanent: bool) -> (usize, Vec<String>) 
             let r = if p.is_dir() {
                 std::fs::remove_dir_all(p)
             } else {
-                // 只读文件也能删掉
+                // Read-only files can be deleted too
                 let _ = clear_readonly(p);
                 std::fs::remove_file(p)
             };
@@ -273,7 +274,7 @@ pub fn delete_paths(paths: &[PathBuf], permanent: bool) -> (usize, Vec<String>) 
     #[cfg(windows)]
     {
         if let Some(err) = recycle(paths) {
-            // 回收站整批失败（比如文件太大超过回收站上限）就退回逐个尝试
+            // A batch failure in the Recycle Bin (e.g. a file larger than the bin allows) falls back to one by one
             for p in paths {
                 match recycle(std::slice::from_ref(p)) {
                     None => ok += 1,
@@ -320,8 +321,8 @@ fn clear_readonly(p: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
-/// 调 SHFileOperationW 把文件送进回收站（FOF_ALLOWUNDO）。
-/// 返回 None 表示成功，Some(说明) 表示失败。
+/// Call SHFileOperationW to move files to the Recycle Bin (FOF_ALLOWUNDO).
+/// None means success, Some(explanation) means failure.
 #[cfg(windows)]
 fn recycle(paths: &[PathBuf]) -> Option<String> {
     use windows_sys::Win32::UI::Shell::{
@@ -331,7 +332,7 @@ fn recycle(paths: &[PathBuf]) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
-    // pFrom 要求「每个路径以 \0 结尾，整串再以 \0 结尾」
+    // pFrom wants every path NUL-terminated, and the whole list NUL-terminated again
     let mut buf: Vec<u16> = Vec::new();
     for p in paths {
         let s: Vec<u16> = p.as_os_str().encode_wide().collect();
@@ -348,26 +349,26 @@ fn recycle(paths: &[PathBuf]) -> Option<String> {
     if rc != 0 {
         return Some(format!(
             "{} 0x{rc:X}",
-            crate::i18n::t(lang, "系统错误码", "system error code")
+            crate::i18n::t(lang, Text::SystemErrorCode)
         ));
     }
     if op.fAnyOperationsAborted != 0 {
-        return Some(crate::i18n::t(lang, "操作被中断", "the operation was cancelled").to_string());
+        return Some(crate::i18n::t(lang, Text::OperationCancelled).to_string());
     }
     None
 }
 
-/// 这个路径准不准删？
+/// May this path be deleted at all?
 ///
-/// 本软件自己就不允许删这些东西（哪怕你用管理员身份跑）：
-/// 盘符根、盘符下的系统目录、`\Windows` 里的任何东西、盘符根下的系统文件
-/// （pagefile.sys / bootmgr 之类）、以及程序自己所在的目录链（不然把自己删了）。
+/// WhoBig refuses these even when run as administrator:
+/// a drive root, the system folders directly on a drive root, anything inside `\Windows`, the system files
+/// at a drive root (pagefile.sys / bootmgr and friends), and the directory chain the program lives in.
 pub fn delete_guard(p: &Path) -> Result<(), String> {
-    use crate::i18n::{current, t};
+    use crate::i18n::current;
     let lang = current();
 
     if !p.is_absolute() {
-        return Err(t(lang, "路径不是绝对路径", "not an absolute path").into());
+        return Err(i18n::t(lang, Text::NotAbsolutePath).into());
     }
     let mut depth = 0usize;
     for c in p.components() {
@@ -377,11 +378,7 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
         }
     }
     if depth == 0 {
-        return Err(t(
-            lang,
-            "盘符根目录不允许删除",
-            "a drive root cannot be deleted",
-        )
+        return Err(i18n::t(lang, Text::DriveRootProtected)
         .into());
     }
 
@@ -390,7 +387,7 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
 
-    // 盘符第一层的系统目录
+    // System folders sitting directly on a drive root
     const PROTECTED_DIRS: [&str; 17] = [
         "windows",
         "program files",
@@ -414,15 +411,11 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
         return Err(format!(
             "{} · {}",
             name,
-            t(
-                lang,
-                "是系统目录，本软件不允许删除",
-                "is a system folder; WhoBig never deletes it"
-            )
+            i18n::t(lang, Text::ProtectedSystemFolder)
         ));
     }
 
-    // 盘符根下的系统文件
+    // System files at a drive root
     const PROTECTED_FILES: [&str; 17] = [
         "pagefile.sys",
         "hiberfil.sys",
@@ -437,7 +430,7 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
         "bootfont.bin",
         "bcd",
         "dumpstack.log.tmp",
-        // 老系统遗留的引导文件，删了也起不来
+        // Boot files left by older systems; the machine would not start without them
         "io.sys",
         "msdos.sys",
         "command.com",
@@ -447,15 +440,11 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
         return Err(format!(
             "{} · {}",
             name,
-            t(
-                lang,
-                "是系统文件，本软件不允许删除",
-                "is a system file; WhoBig never deletes it"
-            )
+            i18n::t(lang, Text::ProtectedSystemFile)
         ));
     }
 
-    // \Windows 里的任何东西（任意盘符），以及 %SystemRoot% 指的目录
+    // Anything inside \Windows (any drive), plus whatever %SystemRoot% points at
     let first_seg = p
         .components()
         .find_map(|c| match c {
@@ -464,26 +453,18 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
         })
         .unwrap_or_default();
     if first_seg == "windows" {
-        return Err(t(
-            lang,
-            "Windows 目录里的东西属于系统本体，本软件不允许删除",
-            "anything inside the Windows folder belongs to the OS; WhoBig never deletes it",
-        )
+        return Err(i18n::t(lang, Text::InsideWindowsFolder)
         .into());
     }
     if let Some(root) = std::env::var_os("SystemRoot") {
         let root = PathBuf::from(root);
         if !root.as_os_str().is_empty() && p.starts_with(&root) {
-            return Err(t(
-                lang,
-                "这是系统目录（%SystemRoot%）里的内容，本软件不允许删除",
-                "this lives under %SystemRoot%; WhoBig never deletes it",
-            )
+            return Err(i18n::t(lang, Text::InsideSystemRoot)
             .into());
         }
     }
 
-    // System Volume Information 里的任何东西（影子副本、USN 日志）也不碰
+    // Nothing inside System Volume Information either (shadow copies, USN journal)
     let has_svi = p.components().any(|c| match c {
         std::path::Component::Normal(s) => s
             .to_string_lossy()
@@ -491,28 +472,20 @@ pub fn delete_guard(p: &Path) -> Result<(), String> {
         _ => false,
     });
     if has_svi {
-        return Err(t(
-            lang,
-            "System Volume Information 是系统还原/卷影副本的存放地，本软件不允许删除",
-            "System Volume Information holds restore points and shadows; WhoBig never deletes it",
-        )
+        return Err(i18n::t(lang, Text::SystemVolumeInformation)
         .into());
     }
 
-    // 程序自己：exe 所在的目录、以及它上层的任何目录都不能删
+    // The program itself: its exe folder and every folder above it
     if let Ok(exe) = std::env::current_exe()
         && exe.starts_with(p)
     {
-        return Err(t(
-            lang,
-            "这里有正在运行的本程序，删了会把自己删掉",
-            "the running WhoBig executable lives here — deleting it would remove itself",
-        )
+        return Err(i18n::t(lang, Text::RunningExeHere)
         .into());
     }
 
     if !p.exists() {
-        return Err(t(lang, "目标已经不存在了", "the target no longer exists").into());
+        return Err(i18n::t(lang, Text::TargetGone).into());
     }
     Ok(())
 }

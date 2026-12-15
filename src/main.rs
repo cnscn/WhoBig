@@ -1,13 +1,13 @@
-//! WhoBig 谁占得大
+//! WhoBig — who's taking the space
 //!
-//! Rust + egui 实现的目录体积分析器：
-//! * 选中任意盘符/目录，后台线程异步遍历，边扫边出结果
-//! * 逐层进入子目录，随时看到该层的体积排行
-//! * 勾选框 + Ctrl 点选（增删）+ Shift 点选（连选）批量操作
-//! * 「空间大户」侧栏一键找出子树里最大的单个文件
+//! A folder-size analyser built with Rust + egui:
+//! * pick any drive or folder; a background thread walks it and streams results in
+//! * drill into sub-folders and see that layer's size ranking at any time
+//! * batch work with checkboxes, Ctrl-click (toggle) and Shift-click (range)
+//! * the "Biggest files" panel surfaces the largest single files in a subtree
 
-// 发行版是 GUI 程序：双击不弹黑色控制台窗口。
-// （debug 构建保留控制台，方便看 println 的调试输出）
+// The release build is a GUI program: double-clicking it shows no console window.
+// (debug builds keep the console so println! output is visible)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cache;
@@ -20,7 +20,7 @@ mod util;
 use eframe::egui;
 use egui::{Align, Color32, CornerRadius, Key, Layout, RichText, Sense, TextStyle};
 use egui_extras::{Column, TableBuilder};
-use i18n::{Lang, fill, t};
+use i18n::{Lang, Text, fill, t};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -38,10 +38,10 @@ const ACCENT: Color32 = Color32::from_rgb(102, 170, 255);
 const WARN: Color32 = Color32::from_rgb(255, 122, 108);
 const OK: Color32 = Color32::from_rgb(120, 210, 150);
 
-/// 程序图标（卡通胖子抱着装满的硬盘），同样是内嵌的
+/// App icon (a chubby cartoon figure hugging a full disk), also compiled in
 const ICON_PNG: &[u8] = include_bytes!("../assets/icon256.png");
 
-/// 把内嵌 PNG 解成 egui 的图标数据
+/// Decode the embedded PNG into egui's icon data
 fn load_icon() -> Option<std::sync::Arc<egui::IconData>> {
     let img = image::load_from_memory(ICON_PNG).ok()?.to_rgba8();
     let (w, h) = (img.width(), img.height());
@@ -53,7 +53,7 @@ fn load_icon() -> Option<std::sync::Arc<egui::IconData>> {
 }
 
 fn main() -> eframe::Result<()> {
-    // 无界面模式：whobig.exe --cli C:\  （只打印排行，不弹窗）
+    // Headless mode: whobig.exe --cli C:\  (prints the ranking, no window)
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--cli") {
         let target = args
@@ -65,17 +65,13 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    // 界面语言先定下来：窗口标题要用，App 里的占位文案也要用
-    // 优先级：命令行 --en / --zh > 上次记住的选择 > 编译特性 default-en
+    // Settle the UI language first: the window title and App placeholders need it
+    // Priority: --en / --zh on the command line > remembered choice > the default-en feature
     let lang = lang_from_args(&args, settings::load().map(|s| s.english));
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1340.0, 850.0])
         .with_min_inner_size([960.0, 620.0])
-        .with_title(t(
-            lang,
-            "WhoBig · 谁占得大",
-            "WhoBig · who's taking the space",
-        ));
+        .with_title(t(lang, Text::AppTitle));
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -95,7 +91,7 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// 界面语言的优先级：命令行 `--en` / `--zh` > 上次记住的选择 > 编译特性 `default-en` > 中文
+/// UI language priority: `--en` / `--zh` > remembered choice > the `default-en` feature > Chinese
 fn lang_from_args(args: &[String], remembered: Option<bool>) -> Lang {
     if args.iter().any(|a| a == "--en" || a == "--english") {
         Lang::En
@@ -108,19 +104,19 @@ fn lang_from_args(args: &[String], remembered: Option<bool>) -> Lang {
     }
 }
 
-/// 状态栏 `By Cnscn` 徽章点开去哪：默认 GitHub，Gitee 发行版用 `gitee-link` 特性指回 Gitee
+/// Where the status-bar `By Cnscn` badge leads: GitHub by default, Gitee when built with `gitee-link`
 #[cfg(feature = "gitee-link")]
 const BADGE_URL: &str = "https://gitee.com/cnscn/whobig";
 #[cfg(not(feature = "gitee-link"))]
 const BADGE_URL: &str = "https://github.com/cnscn/WhoBig";
 
-/// 深色主题的优先级：命令行 `--dark` > 上次记住的选择（`--light` 可临时压掉记忆）
+/// Dark theme priority: `--dark` > remembered choice (`--light` temporarily overrides the memory)
 fn dark_from_args(args: &[String], remembered: Option<bool>) -> bool {
     args.iter().any(|a| a == "--dark")
         || (remembered.unwrap_or(false) && !args.iter().any(|a| a == "--light"))
 }
 
-/// 没有任何输入（命令行与记忆都没有）时的语言：由编译特性 `default-en` 决定
+/// Language when neither the command line nor the memory says anything: decided by `default-en`
 fn default_lang() -> Lang {
     if cfg!(feature = "default-en") {
         Lang::En
@@ -130,8 +126,8 @@ fn default_lang() -> Lang {
 }
 
 fn cli_scan(path: PathBuf, use_cache: bool) {
-    // release 版是没有控制台的 GUI 子系统程序，--cli 时得先挂到启动它的控制台，
-    // 否则 println! 没地方输出。
+    // The release build is a GUI-subsystem program with no console, so --cli first
+    // attaches to the console that launched it; otherwise println! has nowhere to go.
     #[cfg(all(windows, not(debug_assertions)))]
     unsafe {
         unsafe extern "system" {
@@ -195,7 +191,7 @@ fn cli_scan(path: PathBuf, use_cache: bool) {
     }
 }
 
-/// 把系统中的中文字体塞进 egui，否则中文全是豆腐块
+/// Inject the system CJK fonts into egui; without them every Chinese glyph is a tofu box
 fn install_fonts(ctx: &egui::Context) {
     const CANDIDATES: [&str; 5] = [
         "C:\\Windows\\Fonts\\msyh.ttc",
@@ -253,7 +249,7 @@ fn dark_visuals() -> egui::Visuals {
 }
 
 fn install_style(ctx: &egui::Context) {
-    // egui 0.35 起样式分「浅色 / 深色」两套，两套都装好，运行时按开关切换即可。
+    // Since egui 0.35 the style has separate light / dark visuals: install both, flip at runtime.
     ctx.set_visuals_of(egui::Theme::Light, light_visuals());
     ctx.set_visuals_of(egui::Theme::Dark, dark_visuals());
 
@@ -297,10 +293,10 @@ impl SortKey {
     }
     fn title(self, lang: Lang) -> &'static str {
         match self {
-            SortKey::Size => t(lang, "大小", "Size"),
-            SortKey::Name => t(lang, "名称", "Name"),
-            SortKey::Count => t(lang, "项数", "Items"),
-            SortKey::Modified => t(lang, "修改时间", "Modified"),
+            SortKey::Size => t(lang, Text::ColSize),
+            SortKey::Name => t(lang, Text::ColName),
+            SortKey::Count => t(lang, Text::ColItems),
+            SortKey::Modified => t(lang, Text::ColModified),
         }
     }
     fn default_desc(self) -> bool {
@@ -343,7 +339,7 @@ struct App {
     sort_desc: bool,
     filter: String,
     dirs_only: bool,
-    /// 只显示不小于该字节数的项（0 = 全部）
+    /// Hide items smaller than this many bytes (0 = show everything)
     min_size: u64,
     cache: Option<RowCache>,
 
@@ -353,9 +349,9 @@ struct App {
     rx: Option<Receiver<Msg>>,
     cancel: Option<Cancel>,
     scanning: bool,
-    /// 是否已经至少扫过一次（false 时列表是空的，界面提示用户点「扫描」）
+    /// Whether at least one scan has run (false leaves the list empty and shows the hint)
     started: bool,
-    /// 状态栏里「By cnscn」的范围，用来做悬停高亮
+    /// Rect of the "By Cnscn" badge in the status bar, used for the hover highlight
     brand_rect: egui::Rect,
     scan_started: Instant,
     stats: Stats,
@@ -370,44 +366,44 @@ struct App {
 
     message: String,
     message_until: Option<Instant>,
-    /// false = 浅色主题（默认），true = 深色主题
+    /// false = light theme (default), true = dark theme
     dark_mode: bool,
-    /// 「上一级」退回根目录时记下刚离开的目录名，扫描出该节点后自动选中
+    /// When "Up" leaves the scan root, remember the folder we just left so it can be re-selected
     pending_select: Option<String>,
-    /// 是否使用磁盘缓存（关闭后是「全量重扫」）
+    /// Whether disk caching is on (off means a full rescan)
     cache_enabled: bool,
     dir_cache: Option<std::sync::Arc<std::collections::HashMap<String, cache::Entry>>>,
     cache_file: Option<PathBuf>,
     cache_hits: u64,
     cache_bytes: u64,
-    /// 正在展开某个缓存目录（只扫这一层子树，不覆盖整体统计）
+    /// A cached folder is being expanded (scans just that subtree, keeps the global totals)
     expanding: bool,
     expand_target: Option<u32>,
-    /// 重算子目录前的 (体积, 文件数, 目录数)，用于把差额补到祖先上
+    /// (size, files, folders) before recounting a child, used to push the delta to its ancestors
     expand_old: Option<(u64, u64, u64)>,
-    /// 等待用户确认的删除（确认框还没点「删除」）
+    /// A delete waiting for confirmation (the dialog has not been accepted yet)
     pending_delete: Option<DeleteReq>,
-    /// 后台线程正在删，删完通过 channel 回报
+    /// The background thread is deleting; it reports back over a channel
     delete_job: Option<Receiver<DeleteDone>>,
 
-    /// 当前目录在磁盘上的 mtime 基线：用来发现「在资源管理器里删/建了东西」
+    /// mtime baseline of the current folder on disk: detects "something was deleted/created in Explorer"
     watch_mtime: Option<u64>,
     watch_checked: Instant,
     stale: bool,
     stale_since: Option<Instant>,
-    /// 发现磁盘变化后自动重扫当前目录（默认开）
+    /// Rescan the current folder automatically after a disk change (on by default)
     auto_refresh: bool,
-    /// 上一次自动刷新发生的时间，用来在状态栏闪一下「已自动刷新」
+    /// When the last auto refresh happened, used to flash "Auto-refreshed" in the status bar
     refreshed_at: Option<Instant>,
-    /// 重扫后按名字恢复的选择
+    /// Selection to restore by name after a rescan
     restore_sel: Option<Vec<String>>,
-    /// 界面语言（中 / 英），工具栏右上角切换
+    /// UI language (Chinese / English), toggled in the top-right corner of the toolbar
     lang: Lang,
-    /// 窗口标题已经按哪个语言设置过（切换语言时用来只发一次 ViewportCommand）
+    /// Which language the window title was last set to (avoids repeating the ViewportCommand)
     title_lang: Option<Lang>,
 }
 
-/// 待确认的删除请求
+/// A delete request waiting for confirmation
 struct DeleteReq {
     items: Vec<(PathBuf, u64)>,
     total: u64,
@@ -421,11 +417,11 @@ struct DeleteDone {
 }
 
 impl App {
-    /// 只有界面状态、没有扫描任务的最小实例（也方便单测）
+    /// Minimal instance with UI state only and no scan task (handy for unit tests)
     fn blank() -> Self {
         let mut tree = Tree::new();
         let mut root = Node::new(
-            i18n::t(i18n::current(), "（未扫描）", "(not scanned)").to_string(),
+            i18n::t(i18n::current(), Text::NotScanned).to_string(),
             None,
             true,
         );
@@ -484,19 +480,19 @@ impl App {
 
     fn new() -> Self {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        // 上次记住的语言 / 主题（用户切过一次就存下来了）
+        // Language / theme remembered from the last run (saved once the user toggles)
         let remembered = settings::load();
-        // 界面语言：命令行 --en / --zh 优先，其次上次的选择，再其次编译特性
-        // （要在造 App 之前定下来，占位文案用得到）
+        // UI language: --en / --zh first, then the remembered choice, then the compile feature
+        // (must be decided before the App exists: the placeholder copy needs it)
         let lang = lang_from_args(&args, remembered.map(|s| s.english));
         i18n::set_current(lang);
         let mut app = App::blank();
         app.lang = lang;
-        // 主题：--dark 优先，否则沿用上次的选择
+        // Theme: --dark first, otherwise the remembered choice
         app.dark_mode = dark_from_args(&args, remembered.map(|s| s.dark));
         let no_cache = args.iter().any(|a| a == "--no-cache");
         let drives = app.drives.clone();
-        // 默认路径：C 盘根目录（「C 盘满了」是最常见的场景），没有 C 就用第一个盘
+        // Default path: the C: root ("C: is full" is the common case); fall back to the first drive
         let default_root = drives
             .iter()
             .find(|d| d.eq_ignore_ascii_case("C:\\"))
@@ -504,9 +500,9 @@ impl App {
             .cloned()
             .unwrap_or_else(|| ".".to_string());
         match args.iter().find(|a| !a.starts_with("--")) {
-            // 命令行给了目录：直接开扫（--cli / 截图脚本都靠这个）
+            // A folder was given on the command line: scan it right away (--cli and the screenshot script rely on this)
             Some(arg) => app.start_scan_opt(PathBuf::from(arg), !no_cache),
-            // 没给：只把默认盘符填进路径栏、摆一个空根节点，等用户点「扫描」或选目录再动手
+            // Nothing given: fill the path box with the default drive, seed an empty root node, wait for Scan or Browse
             None => {
                 let mut root = Node::new(default_root.clone(), None, true);
                 root.done = false;
@@ -515,7 +511,7 @@ impl App {
                 app.path_input = default_root;
             }
         }
-        // 自测/截图用：直接弹一个假目标的删除确认框，不碰真实文件
+        // Self-test / screenshot helper: opens the delete dialog for fake targets without touching real files
         if args.iter().any(|a| a == "--demo-delete") {
             let items = vec![
                 (
@@ -541,18 +537,18 @@ impl App {
         app
     }
 
-    // ---------------- 扫描生命周期 ----------------
+    // ---------------- Scan lifecycle ----------------
 
     fn start_scan(&mut self, path: PathBuf) {
         self.start_scan_opt(path, true);
     }
 
-    /// `use_cache` = false 时忽略磁盘缓存，老老实实数每个文件（「全量重扫」）
+    /// `use_cache` = false ignores the disk cache and counts every file (a "full rescan")
     fn start_scan_opt(&mut self, path: PathBuf, use_cache: bool) {
         self.start_scan_full(path, use_cache, None);
     }
 
-    /// `cache_file` 为 None 时用默认缓存位置；测试里传自己的临时文件，避免污染用户缓存
+    /// `cache_file` = None uses the default cache path; tests pass a temp file so the user cache stays clean
     fn start_scan_full(&mut self, path: PathBuf, use_cache: bool, cache_file: Option<PathBuf>) {
         if self.scanning {
             if let Some(c) = &self.cancel {
@@ -580,8 +576,8 @@ impl App {
         self.pending_select = None;
         self.expanding = false;
 
-        // 缓存文件总是读进来（既做命中来源，也做落盘时的合并基底）；
-        // use_cache 只决定「能不能用缓存跳过子树」。
+        // Always load the cache file: it is both the hit source and the merge base when writing back;
+        // use_cache only decides whether a hit may skip a subtree.
         let mut plan = scan::plan_plain();
         let file = cache_file.clone().unwrap_or_else(cache::cache_path);
         let map = cache::load(&file);
@@ -598,32 +594,28 @@ impl App {
         self.cancel = Some(cancel);
     }
 
-    /// 把一个「体积来自缓存、明细还没列」的目录展开：只扫这一层子树，结果并入当前树
+    /// Expand a folder whose size came from the cache but whose details are not listed yet
     fn expand_dir(&mut self, id: u32) {
         self.scan_subtree(id, true);
     }
 
-    /// 单目录「对冲缓存」：不管缓存说什么，把这个目录逐文件重新数一遍
+    /// Recount one folder ignoring the cache: count every file again, whatever the cache says
     fn recompute_dir(&mut self, id: u32) {
         self.scan_subtree(id, false);
     }
 
-    /// 只扫某个目录这一层子树，结果并入当前树。
-    /// `use_cache` = true 时子目录仍可走缓存（展开），false 时全部重算（对冲）。
+    /// Scan one folder's own layer and merge the result into the current tree.
+    /// With `use_cache` = true children may still come from the cache (expand); false recounts everything.
     fn scan_subtree(&mut self, id: u32, use_cache: bool) {
         if self.scanning {
-            self.flash(t(
-                self.lang,
-                "正在扫描，等这一轮结束再重算这个目录",
-                "Still scanning — try again when this round finishes",
-            ));
+            self.flash(t(self.lang, Text::StillScanning));
             return;
         }
         if !self.tree.get(id).is_dir {
             return;
         }
         let path = self.tree.path_of(id);
-        // 旧子项全部作废（悬挂节点留在 arena 里，索引不变，不影响其它节点）
+        // Drop all old children (orphan nodes stay in the arena; indices are stable, other nodes unaffected)
         {
             let n = &mut self.tree.nodes[id as usize];
             n.children.clear();
@@ -646,15 +638,15 @@ impl App {
         plan.first_id = self.tree.len() as u32;
         plan.root_id = id;
         plan.use_cache = use_cache && self.cache_enabled;
-        plan.cache = self.dir_cache.clone(); // 即使不用它命中，也要作为落盘合并的基底
+        plan.cache = self.dir_cache.clone(); // even when it yields no hit, it is the merge base for the write-back
         plan.save_to = self.cache_file.clone();
         let (rx, cancel) = scan::spawn_scan(path, plan);
         self.rx = Some(rx);
         self.cancel = Some(cancel);
     }
 
-    /// 单个目录的体积变了，把它往上所有祖先的体积/计数一起修正，
-    /// 否则父目录的占比和合计会停在旧值上。
+    /// A folder's size changed: fix the size and counts of every ancestor,
+    /// otherwise parent shares and totals stay stuck on the old value.
     fn add_delta_up(&mut self, id: u32, db: i64, df: i64, dd: i64) {
         let mut cur = self.tree.get(id).parent;
         while let Some(p) = cur {
@@ -672,7 +664,7 @@ impl App {
         }
     }
 
-    /// 消费扫描线程消息；用时间预算保证单帧不会被百万条消息卡死
+    /// Drain scan-thread messages within a time budget so one frame cannot stall on millions of them
     fn drain(&mut self, budget_ms: u128) {
         let Some(rx) = self.rx.take() else {
             return;
@@ -720,7 +712,7 @@ impl App {
                 done,
                 cached,
             } => {
-                // 扫描线程按序分配 id，正常情况下必然相等
+                // The scan thread hands out ids in order, so these normally match
                 if id as usize != self.tree.len() {
                     return;
                 }
@@ -796,20 +788,16 @@ impl App {
         self.stats.elapsed_ms = d.elapsed_ms;
         self.cache_hits = d.cache_hits;
         self.cache_bytes = d.cache_bytes;
-        // 扫描线程已经把这一轮量到的体积并进缓存文件了，这里重新读一遍，
-        // 让内存里的命中表跟磁盘一致。不重读的话，单独「重算」出来的新值
-        // 在下次刷新/重开时又会被旧的内存表盖回去。
+        // The scan thread already merged this round's sizes into the cache file, so re-read it here
+        // to keep the in-memory hit table in step with the disk. Without the re-read, a value
+        // produced by a single recount would be overwritten by the stale table on the next refresh.
         if let Some(f) = self.cache_file.clone() {
             self.dir_cache = Some(std::sync::Arc::new(cache::load(&f)));
         }
         let cache_warn = if d.cache_saved {
             ""
         } else {
-            t(
-                self.lang,
-                " · 缓存写入失败（重启后会重算）",
-                " · cache write failed (will recount after restart)",
-            )
+            t(self.lang, Text::CacheWriteFailed)
         };
         let lang_now = self.lang;
 
@@ -824,7 +812,7 @@ impl App {
                         n.cached = false;
                     }
                 }
-                // 重算后体积可能变了，把差额补到所有祖先上，保证合计和占比不飘
+                // The size may have changed: push the delta to every ancestor so totals and shares stay put
                 if let Some((os, of, od)) = old {
                     let (ns, nf, nd) = {
                         let n = self.tree.get(id);
@@ -842,11 +830,7 @@ impl App {
             self.cache = None;
             let lang = lang_now;
             self.flash(fill(
-                t(
-                    lang,
-                    "这一层重算完成：{} 个文件 · {} · 用时 {}s{}",
-                    "Recomputed this folder: {} files · {} · {}s{}",
-                ),
+                t(lang, Text::RecomputedThisFolder),
                 &[
                     &i18n::num(lang, d.files),
                     &fmt_size(d.bytes),
@@ -870,17 +854,13 @@ impl App {
         }
         let lang = self.lang;
         let what = if d.cancelled {
-            t(lang, "已停止", "Stopped")
+            t(lang, Text::Stopped)
         } else {
-            t(lang, "扫描完成", "Scan finished")
+            t(lang, Text::ScanFinished)
         };
         let tail = if d.cache_hits > 0 {
             fill(
-                t(
-                    lang,
-                    " · 复用缓存 {} 个目录（{}）",
-                    " · {} folders reused from cache ({})",
-                ),
+                t(lang, Text::CacheReuseSuffix),
                 &[&i18n::num(lang, d.cache_hits), &fmt_size(d.cache_bytes)],
             )
         } else {
@@ -888,11 +868,7 @@ impl App {
         };
         let tail = format!("{}{}", tail, cache_warn);
         self.flash(fill(
-            t(
-                lang,
-                "{}：{} 个文件 · {} · 用时 {}s{}",
-                "{}: {} files · {} · {}s{}",
-            ),
+            t(lang, Text::ScanSummary),
             &[
                 what,
                 &i18n::num(lang, d.files),
@@ -908,7 +884,7 @@ impl App {
         self.message_until = Some(Instant::now() + Duration::from_secs(4));
     }
 
-    /// 把当前的语言 / 主题记到磁盘，下次启动沿用
+    /// Persist the current language / theme so the next launch keeps them
     fn save_prefs(&self) {
         settings::save(&settings::Settings {
             english: self.lang == Lang::En,
@@ -916,9 +892,9 @@ impl App {
         });
     }
 
-    // ---------------- 磁盘变化监视 ----------------
+    // ---------------- Disk change watch ----------------
 
-    /// 记下当前目录此刻的 mtime 作为基线
+    /// Record the current folder's mtime as the baseline
     fn watch_baseline(&mut self) {
         let p = self.tree.path_of(self.current);
         self.watch_mtime = util::dir_mtime(&p);
@@ -927,8 +903,8 @@ impl App {
         self.stale_since = None;
     }
 
-    /// 每 700ms 看一眼当前目录的 mtime 有没有变（一次 stat，代价可以忽略）。
-    /// 变了就说明外面（资源管理器 / 别的程序）在这一层增删了东西。
+    /// Every 700ms, check whether the current folder's mtime moved (one stat, negligible cost).
+    /// If it moved, something outside (Explorer / another program) added or removed entries here.
     fn poll_disk_change(&mut self) {
         if self.scanning || self.delete_job.is_some() {
             return;
@@ -940,7 +916,7 @@ impl App {
         self.check_disk_change();
     }
 
-    /// 真的去 stat 一次（测试直接调这个，跳过 0.7s 节流）
+    /// Do the actual stat (tests call this directly, skipping the 0.7s throttle)
     fn check_disk_change(&mut self) {
         let p = self.tree.path_of(self.current);
         let now = util::dir_mtime(&p);
@@ -956,7 +932,7 @@ impl App {
         }
     }
 
-    /// 变化稳定 0.8s 之后自动重扫当前目录（用缓存，没变动的子树直接跳过，很快）
+    /// Rescan the current folder once the change has been stable for 0.8s (cache on: untouched subtrees are skipped)
     fn maybe_auto_refresh(&mut self) {
         if !self.stale || self.scanning || self.pending_delete.is_some() {
             return;
@@ -972,7 +948,7 @@ impl App {
         self.refreshed_at = Some(Instant::now());
     }
 
-    /// 重扫当前目录；`use_cache = false` 就是全量重数一遍
+    /// Rescan the current folder; `use_cache` = false means a full recount
     fn refresh_current(&mut self, use_cache: bool) {
         let p = self.tree.path_of(self.current);
         let keep: Vec<String> = self
@@ -984,7 +960,7 @@ impl App {
         self.start_scan_full(p, use_cache, None);
     }
 
-    // ---------------- 导航 / 选择 ----------------
+    // ---------------- Navigation / selection ----------------
 
     fn go_up(&mut self) {
         if let Some(p) = self.tree.get(self.current).parent {
@@ -997,8 +973,8 @@ impl App {
         }
     }
 
-    /// 当前停在扫描根上时，「上一级」应该去磁盘上的哪个目录（以及进去后要选中谁）。
-    /// 已经在盘符根（C:\）或没有父目录时返回 None。
+    /// While parked on the scan root, which folder on disk "Up" should go to (and what to select there).
+    /// Returns None at a drive root (C:\) or when there is no parent folder.
     fn root_parent_target(&self) -> Option<(PathBuf, Option<String>)> {
         let root = self.tree.path_of(self.current);
         let parent = root.parent()?;
@@ -1022,14 +998,14 @@ impl App {
         self.sel.clear();
         self.anchor = None;
         self.top_files = None;
-        // 换了一层，监视基线跟着换
+        // Different layer, so the watch baseline moves along
         self.watch_baseline();
     }
 
     fn enter_or_open(&mut self, id: u32) {
         let n = self.tree.get(id);
         if n.is_dir {
-            // 体积来自缓存、明细还没列：进去的同时后台把这一层展开
+            // Size from the cache with no details listed: expand this layer in the background while entering
             let need_expand = n.cached || (!n.done && n.children.is_empty());
             self.go_to(id);
             if need_expand && self.tree.get(id).children.is_empty() {
@@ -1041,7 +1017,7 @@ impl App {
         }
     }
 
-    /// 跳到一个文件：切到它的父目录并选中它
+    /// Jump to a file: switch to its parent folder and select it
     fn jump_to_file(&mut self, id: u32) {
         if let Some(p) = self.tree.get(id).parent {
             self.current = p;
@@ -1110,17 +1086,13 @@ impl App {
         (self.sel.len(), total)
     }
 
-    // ---------------- 删除 ----------------
+    // ---------------- Delete ----------------
 
-    /// 弹确认框（不会真删）。ids 里不合法 / 受保护的会被剔掉并提示。
+    /// Show the confirmation dialog (nothing is deleted yet). Invalid / protected ids are dropped with a notice.
     fn ask_delete(&mut self, ids: Vec<u32>) {
         let lang = self.lang;
         if ids.is_empty() {
-            self.flash(t(
-                lang,
-                "先选中要删的东西",
-                "Select something to delete first",
-            ));
+            self.flash(t(lang, Text::SelectSomethingFirst));
             return;
         }
         let cur = self.tree.path_of(self.current);
@@ -1128,23 +1100,23 @@ impl App {
         let mut blocked: Vec<String> = Vec::new();
         for id in ids {
             let p = self.tree.path_of(id);
-            // 正在看的这一层不能被自己删掉
+            // The layer being viewed cannot be deleted from under itself
             if cur.starts_with(&p) {
                 blocked.push(format!(
                     "{}{}",
                     p.display(),
-                    t(lang, "（这是当前目录）", " (this is the current folder)")
+                    t(lang, Text::ThisIsCurrentFolder)
                 ));
                 continue;
             }
             match delete_guard(&p) {
                 Ok(()) => items.push((p, self.tree.get(id).size)),
-                Err(e) => blocked.push(format!("{}（{e}）", p.display())),
+                Err(e) => blocked.push(format!("{} ({e})", p.display())),
             }
         }
         if items.is_empty() {
             self.flash(fill(
-                t(lang, "没有可删的项：{}", "Nothing deletable: {}"),
+                t(lang, Text::NothingDeletable),
                 &[&blocked.join("; ")],
             ));
             return;
@@ -1157,11 +1129,7 @@ impl App {
         });
         if !blocked.is_empty() {
             self.flash(fill(
-                t(
-                    lang,
-                    "已跳过 {} 项受保护的目标",
-                    "Skipped {} protected targets",
-                ),
+                t(lang, Text::SkippedProtected),
                 &[&i18n::num(lang, blocked.len() as u64)],
             ));
         }
@@ -1186,10 +1154,10 @@ impl App {
             })
             .ok();
         self.delete_job = Some(rx);
-        self.flash(t(self.lang, "正在删除…", "Deleting…"));
+        self.flash(t(self.lang, Text::Deleting));
     }
 
-    /// 每帧看一眼删除线程有没有干完
+    /// Check once per frame whether the delete thread finished
     fn poll_delete(&mut self) {
         let Some(rx) = &self.delete_job else {
             return;
@@ -1201,20 +1169,12 @@ impl App {
                 let lang = self.lang;
                 if done.errors.is_empty() {
                     self.flash(fill(
-                        t(
-                            lang,
-                            "已删除 {} 项，释放 {}",
-                            "Deleted {} item(s), freed {}",
-                        ),
+                        t(lang, Text::DeletedFreed),
                         &[&i18n::num(lang, done.ok as u64), &fmt_size(done.freed)],
                     ));
                 } else {
                     self.flash(fill(
-                        t(
-                            lang,
-                            "删除 {} 项，{} 项失败：{}",
-                            "Deleted {}, {} failed: {}",
-                        ),
+                        t(lang, Text::DeletePartial),
                         &[
                             &i18n::num(lang, done.ok as u64),
                             &i18n::num(lang, done.errors.len() as u64),
@@ -1222,7 +1182,7 @@ impl App {
                         ],
                     ));
                 }
-                // 删完重新统计当前目录，让数字立刻对上
+                // Recount the current folder afterwards so the numbers line up immediately
                 let p = self.tree.path_of(self.current);
                 self.start_scan_opt(p, true);
             }
@@ -1233,7 +1193,7 @@ impl App {
         }
     }
 
-    /// 删除确认框（模态，挡住其它输入）
+    /// Delete confirmation dialog (modal, blocks other input)
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(req) = &self.pending_delete else {
             return;
@@ -1248,7 +1208,7 @@ impl App {
             ui.set_width(460.0);
             ui.label(
                 RichText::new(fill(
-                    t(lang, "确认删除这 {} 项？", "Delete these {} item(s)?"),
+                    t(lang, Text::ConfirmDelete),
                     &[&i18n::num(lang, items.len() as u64)],
                 ))
                 .strong()
@@ -1256,7 +1216,7 @@ impl App {
                 .color(fg_warn(ui)),
             );
             ui.label(
-                RichText::new(fill(t(lang, "合计 {}", "Total {}"), &[&fmt_size(total)]))
+                RichText::new(fill(t(lang, Text::TotalItems), &[&fmt_size(total)]))
                     .size(12.5)
                     .color(fg_dim(ui)),
             );
@@ -1280,7 +1240,7 @@ impl App {
                     if items.len() > 200 {
                         ui.label(
                             RichText::new(fill(
-                                t(lang, "…以及另外 {} 项", "…and {} more"),
+                                t(lang, Text::AndMore),
                                 &[&i18n::num(lang, (items.len() - 200) as u64)],
                             ))
                             .size(11.5)
@@ -1291,18 +1251,14 @@ impl App {
             ui.add_space(6.0);
             ui.checkbox(
                 &mut permanent,
-                t(
-                    lang,
-                    "直接永久删除（不进回收站，删了找不回来）",
-                    "Delete permanently (skip the Recycle Bin — unrecoverable)",
-                ),
+                t(lang, Text::PermanentDeleteHint),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let label = if permanent {
-                    t(lang, "永久删除", "Delete forever")
+                    t(lang, Text::DeleteForever)
                 } else {
-                    t(lang, "移到回收站", "Move to Recycle Bin")
+                    t(lang, Text::MoveToRecycleBin)
                 };
                 if ui
                     .add(
@@ -1313,14 +1269,14 @@ impl App {
                 {
                     do_delete = true;
                 }
-                if ui.button(t(lang, "取消（Esc）", "Cancel (Esc)")).clicked() {
+                if ui.button(t(lang, Text::CancelEsc)).clicked() {
                     cancel = true;
                 }
                 ui.label(
                     RichText::new(if permanent {
-                        t(lang, "删掉后无法还原", "Cannot be undone")
+                        t(lang, Text::CannotBeUndone)
                     } else {
-                        t(lang, "可在回收站还原", "Restorable from the Recycle Bin")
+                        t(lang, Text::RestorableFromBin)
                     })
                     .size(11.5)
                     .color(fg_dim(ui)),
@@ -1337,11 +1293,11 @@ impl App {
         }
     }
 
-    // ---------------- 列表生成 ----------------
+    // ---------------- List building ----------------
 
-    /// 当前层用来算「占父目录比」的分母。
-    /// 扫描进行中父目录自身的总量还没回传（后序汇总），此时改用已知子项之和，
-    /// 否则所有行都会算成 100%。
+    /// Denominator for "share of parent" at the current layer.
+    /// While a scan runs the parent's own total has not arrived yet (post-order), so use the
+    /// sum of the known children; otherwise every row would read 100%.
     fn view_denominator(&self, id: u32) -> u64 {
         let node = self.tree.get(id);
         let mut total = node.size;
@@ -1387,7 +1343,7 @@ impl App {
             });
         }
         if self.min_size > 0 {
-            // 还没统计完的目录先留着，否则会「先消失再冒出来」
+            // Keep folders that are still being counted, otherwise they vanish and reappear
             rows.retain(|id| {
                 let n = &nodes[*id as usize];
                 n.is_pending_dir() || n.size >= self.min_size
@@ -1449,7 +1405,7 @@ impl App {
         rows
     }
 
-    // ---------------- 空间大户 ----------------
+    // ---------------- Biggest files ----------------
 
     fn compute_top(&mut self) {
         let root = self.current;
@@ -1470,13 +1426,13 @@ impl App {
         self.top_files = Some((root, files));
     }
 
-    // ---------------- 快捷键 ----------------
+    // ---------------- Keyboard ----------------
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        // 确认框开着时，键盘只管确认框
+        // While the dialog is open, the keyboard belongs to the dialog
         if self.pending_delete.is_some() {
             return;
         }
@@ -1517,40 +1473,32 @@ impl App {
         }
     }
 
-    // ---------------- 界面 ----------------
+    // ---------------- UI ----------------
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
-                // 名字和图标交给窗口标题栏；盘符快捷按钮也不用了，路径行里直接输入或点「浏览」
+                // Name and icon belong to the title bar; the drive shortcuts are gone, type a path or hit Browse
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let theme_label = if self.dark_mode {
-                        t(lang, "浅色主题", "Light theme")
+                        t(lang, Text::LightTheme)
                     } else {
-                        t(lang, "深色主题", "Dark theme")
+                        t(lang, Text::DarkTheme)
                     };
                     if ui
                         .button(theme_label)
-                        .on_hover_text(t(
-                            lang,
-                            "切换浅色 / 深色主题，文字颜色会跟着适配",
-                            "Switch light / dark theme; text colours adapt",
-                        ))
+                        .on_hover_text(t(lang, Text::TooltipThemeToggle))
                         .clicked()
                     {
                         self.dark_mode = !self.dark_mode;
                         self.save_prefs();
                     }
-                    // 语言切换：按钮上写的是「另一个语言」
+                    // Language toggle: the button shows the *other* language
                     if ui
                         .button(lang.toggle_label())
-                        .on_hover_text(t(
-                            lang,
-                            "切换界面语言（中文 / English）",
-                            "Switch UI language (EN / CN)",
-                        ))
+                        .on_hover_text(t(lang, Text::TooltipLangToggle))
                         .clicked()
                     {
                         let next = lang.other();
@@ -1562,30 +1510,26 @@ impl App {
             });
 
             ui.horizontal(|ui| {
-                ui.label(t(lang, "路径", "Path"));
+                ui.label(t(lang, Text::PathLabel));
                 let width = (ui.available_width() - 560.0).max(160.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.path_input)
                         .desired_width(width)
-                        .hint_text(t(lang, "例如 D:\\ 或 D:\\Games", "e.g. D:\\ or D:\\Games")),
+                        .hint_text(t(lang, Text::PathPlaceholder)),
                 );
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 if ui
-                    .button(t(lang, "浏览…", "Browse…"))
-                    .on_hover_text(t(
-                        lang,
-                        "弹系统目录选择框挑一个目录，选完立刻扫",
-                        "Open the system folder picker; the folder is scanned right after you pick it",
-                    ))
+                    .button(t(lang, Text::Browse))
+                    .on_hover_text(t(lang, Text::TooltipBrowse))
                     .clicked()
-                    && let Some(p) = pick_folder(t(lang, "选择要分析的目录", "Pick a folder to analyse"))
+                    && let Some(p) = pick_folder(t(lang, Text::FolderPickerTitle))
                 {
-                    // 选完就直接扫：只填路径框会让下面的列表还停在旧目录上
+                    // Scan right after picking: filling only the path box would leave the list on the old folder
                     self.path_input = p.display().to_string();
                     self.start_scan(p);
                 }
                 let mut go = false;
-                if ui.button(t(lang, "扫描", "Scan")).clicked() || enter {
+                if ui.button(t(lang, Text::Scan)).clicked() || enter {
                     go = true;
                 }
                 if go {
@@ -1593,50 +1537,42 @@ impl App {
                     self.start_scan(p);
                 }
                 if self.scanning {
-                    if ui.button(t(lang, "停止", "Stop")).clicked() {
+                    if ui.button(t(lang, Text::Stop)).clicked() {
                         self.stop_scan();
                     }
-                } else if ui.button(t(lang, "重新扫描", "Rescan")).clicked() {
+                } else if ui.button(t(lang, Text::Rescan)).clicked() {
                     let p = PathBuf::from(self.path_input.trim());
                     self.start_scan(p);
                 }
                 if !self.scanning
                     && ui
-                        .button(t(lang, "全量重扫", "Full rescan"))
-                        .on_hover_text(t(
-                            lang,
-                            "忽略缓存，逐个文件重新统计（慢，但能发现原地变大/变小的文件）",
-                            "Ignore the cache and count every file again (slow, but catches files that grew in place)",
-                        ))
+                        .button(t(lang, Text::FullRescan))
+                        .on_hover_text(t(lang, Text::TooltipFullRescan))
                         .clicked()
                 {
                     let p = PathBuf::from(self.path_input.trim());
                     self.start_scan_opt(p, false);
                 }
                 ui.separator();
-                if ui.button(t(lang, "⬆ 上一级", "⬆ Up")).clicked() {
+                if ui.button(t(lang, Text::UpOneLevel)).clicked() {
                     self.go_up();
                 }
-                ui.toggle_value(&mut self.show_top, t(lang, "空间大户", "Biggest files"));
+                ui.toggle_value(&mut self.show_top, t(lang, Text::BiggestFiles));
             });
 
             ui.horizontal(|ui| {
-                ui.label(t(lang, "过滤", "Filter"));
+                ui.label(t(lang, Text::FilterLabel));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .desired_width(220.0)
-                        .hint_text(t(
-                            lang,
-                            "按名称筛选当前列表",
-                            "Filter the current list by name",
-                        )),
+                        .hint_text(t(lang, Text::FilterPlaceholder)),
                 );
-                ui.checkbox(&mut self.dirs_only, t(lang, "只看目录", "Folders only"));
+                ui.checkbox(&mut self.dirs_only, t(lang, Text::FoldersOnly));
                 ui.separator();
-                ui.label(t(lang, "大小阈值 ≥", "Size ≥"));
+                ui.label(t(lang, Text::SizeThreshold));
                 const MB: u64 = 1024 * 1024;
                 let presets: [(u64, &str); 9] = [
-                    (0, t(lang, "全部", "All")),
+                    (0, t(lang, Text::AllOption)),
                     (1 * MB, "1 MB"),
                     (5 * MB, "5 MB"),
                     (10 * MB, "10 MB"),
@@ -1652,7 +1588,7 @@ impl App {
                     .map(|(_, l)| l.to_string())
                     .unwrap_or_else(|| {
                         fill(
-                            t(lang, "自定义 {}", "Custom {}"),
+                            t(lang, Text::CustomWithValue),
                             &[&fmt_size(self.min_size)],
                         )
                     });
@@ -1671,7 +1607,7 @@ impl App {
                         }
                         ui.separator();
                         ui.horizontal(|ui| {
-                            ui.label(t(lang, "自定义", "Custom"));
+                            ui.label(t(lang, Text::CustomOption));
                             let mut mb = (self.min_size / MB) as u32;
                             if ui
                                 .add(
@@ -1693,7 +1629,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                ui.label(t(lang, "排序", "Sort"));
+                ui.label(t(lang, Text::SortLabel));
                 for key in [
                     SortKey::Size,
                     SortKey::Name,
@@ -1722,10 +1658,10 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button(t(lang, "全选", "Select all")).clicked() {
+                if ui.button(t(lang, Text::SelectAll)).clicked() {
                     self.select_all_visible();
                 }
-                if ui.button(t(lang, "清空选择", "Clear")).clicked() {
+                if ui.button(t(lang, Text::ClearSelection)).clicked() {
                     self.sel.clear();
                     self.anchor = None;
                 }
@@ -1776,14 +1712,14 @@ impl App {
                 let txt = {
                     let node = self.tree.get(self.current);
                     let mut s = fill(
-                        t(lang, "本层合计 {}", "This folder: {}"),
+                        t(lang, Text::ThisFolderTotal),
                         &[&fmt_size(node.size)],
                     );
                     if node.is_pending_dir() {
-                        s = t(lang, "本层统计中…", "Counting this folder…").to_string();
+                        s = t(lang, Text::CountingThisFolder).to_string();
                     } else if node.errors > 0 {
                         s.push_str(&fill(
-                            t(lang, " · {} 处无权限", " · {} inaccessible"),
+                            t(lang, Text::InaccessibleNoPermission),
                             &[&i18n::num(lang, node.errors as u64)],
                         ));
                     }
@@ -1792,20 +1728,12 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(txt).color(fg_dim(ui)).size(12.5));
                     ui.separator();
-                    ui.checkbox(&mut self.auto_refresh, t(lang, "自动刷新", "Auto refresh"))
-                        .on_hover_text(t(
-                            lang,
-                            "每 0.7 秒看一眼当前目录的修改时间；在资源管理器里删/建了东西会自动重扫这一层",
-                            "Checks this folder's modified time every 0.7s; deletes/creates made in Explorer trigger an automatic rescan",
-                        ));
+                    ui.checkbox(&mut self.auto_refresh, t(lang, Text::AutoRefresh))
+                        .on_hover_text(t(lang, Text::TooltipAutoRefresh));
                     if self.stale && !self.scanning {
                         if ui
                             .add(
-                                egui::Button::new(RichText::new(t(
-                                    lang,
-                                    "磁盘有变化 · 立即刷新",
-                                    "Disk changed · refresh now",
-                                ))
+                                egui::Button::new(RichText::new(t(lang, Text::DiskChanged))
                                 .color(fg_warn(ui)))
                                 .frame(false),
                             )
@@ -1819,7 +1747,7 @@ impl App {
                         .unwrap_or(false)
                     {
                         ui.label(
-                            RichText::new(t(lang, "已自动刷新", "Auto-refreshed"))
+                            RichText::new(t(lang, Text::AutoRefreshed))
                                 .color(fg_ok(ui))
                                 .size(12.0),
                         );
@@ -1840,11 +1768,7 @@ impl App {
                     progress_bar(ui, 170.0, frac);
                     ui.label(
                         RichText::new(fill(
-                            t(
-                                lang,
-                                "已扫 {} 个文件 · {} · 用时 {}s",
-                                "Scanned {} files · {} · {}s",
-                            ),
+                            t(lang, Text::ScanProgress),
                             &[
                                 &i18n::num(lang, self.stats.files),
                                 &fmt_size(self.stats.bytes),
@@ -1855,23 +1779,19 @@ impl App {
                     );
                 } else {
                     ui.label(
-                        RichText::new(t(lang, "● 就绪", "● Ready"))
+                        RichText::new(t(lang, Text::Ready))
                             .color(fg_ok(ui))
                             .size(12.5),
                     );
-                    // 合计/文件数/目录数一律取「当前这一层」的节点，
-                    // 不能用 self.stats —— 那是「最近一次扫描运行」的口径，
-                    // 回上一层、或单独重算某个子目录之后，两者会差很多，看着像算错了。
+                    // Totals / file counts / folder counts always come from the node of the current layer,
+                    // not from self.stats — that is "the last scan run" and would disagree
+                    // after going up a level or recounting one sub-folder, looking like a bug.
                     let cur = self.tree.get(self.current);
                     let (cf, cd, cs, ce) = (cur.files, cur.dirs, cur.size, cur.errors);
                     let st = &self.stats;
                     let text = if st.elapsed_ms > 0 {
                         fill(
-                            t(
-                                lang,
-                                "{} 个文件 · {} 个目录 · 合计 {} · 上次用时 {}s",
-                                "{} files · {} folders · total {} · last run {}s",
-                            ),
+                            t(lang, Text::ScannedWithTime),
                             &[
                                 &i18n::num(lang, cf),
                                 &i18n::num(lang, cd),
@@ -1881,11 +1801,7 @@ impl App {
                         )
                     } else {
                         fill(
-                            t(
-                                lang,
-                                "{} 个文件 · {} 个目录 · 合计 {}",
-                                "{} files · {} folders · total {}",
-                            ),
+                            t(lang, Text::ScannedPlain),
                             &[&i18n::num(lang, cf), &i18n::num(lang, cd), &fmt_size(cs)],
                         )
                     };
@@ -1893,7 +1809,7 @@ impl App {
                     if ce > 0 {
                         ui.label(
                             RichText::new(fill(
-                                t(lang, "· {} 处无法访问", "· {} inaccessible"),
+                                t(lang, Text::InaccessiblePlain),
                                 &[&i18n::num(lang, ce as u64)],
                             ))
                             .color(fg_warn(ui))
@@ -1904,11 +1820,7 @@ impl App {
                 if self.cache_hits > 0 {
                     ui.label(
                         RichText::new(fill(
-                            t(
-                                lang,
-                                "· 缓存跳过 {} 个目录（{}）",
-                                "· {} folders from cache ({})",
-                            ),
+                            t(lang, Text::CacheSkippedSuffix),
                             &[
                                 &i18n::num(lang, self.cache_hits),
                                 &fmt_size(self.cache_bytes),
@@ -1917,14 +1829,10 @@ impl App {
                         .color(fg_accent(ui))
                         .size(12.0),
                     )
-                    .on_hover_text(t(
-                        lang,
-                        "这些目录的 LastWriteTime 和上次一致，直接沿用了上次的体积，没有进去数文件",
-                        "These folders' LastWriteTime is unchanged, so the previous sizes were reused without walking them",
-                    ));
+                    .on_hover_text(t(lang, Text::TooltipCacheSkipped));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // 状态栏最右边一个小徽章：C 方块 + By Cnscn，悬停变亮，点开项目主页
+                    // Small badge at the far right of the status bar: a C square + By Cnscn, brighter on hover
                     let accent = fg_accent(ui);
                     let hovered = ui
                         .ctx()
@@ -1942,12 +1850,12 @@ impl App {
                         .corner_radius(9)
                         .inner_margin(egui::Margin::symmetric(6, 2))
                         .show(ui, |ui| {
-                            // 这里的 ui 继承外层的 right_to_left：先加文字（落最右），
-                            // 再加 C 方块（自动落到文字左侧），拼出来就是 [C] By Cnscn
+                            // This ui inherits the outer right_to_left layout: add the text first (lands rightmost),
+                            // then the C square (lands to its left), which reads as [C] By Cnscn
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 ui.label(RichText::new("By Cnscn").size(12.0).color(accent).strong());
-                                // 小方块里一个白色的 C，当作简易 logo
+                                // A white C in the small square, as a minimal logo
                                 let (box_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(13.0, 13.0),
                                     egui::Sense::hover(),
@@ -1966,14 +1874,10 @@ impl App {
                     self.brand_rect = rect;
                     let brand = ui
                         .interact(rect, ui.id().with("by_cnscn"), egui::Sense::click())
-                        .on_hover_text(t(
-                            lang,
-                            "作者 cnscn · 点开项目主页",
-                            "by cnscn · click to open the project page",
-                        ))
+                        .on_hover_text(t(lang, Text::BrandTooltip))
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if hovered {
-                        // 光标在徽章上时逐帧重绘，进出时不会有延迟
+                        // Repaint every frame while the cursor is on the badge, so hover in/out has no delay
                         ui.ctx().request_repaint();
                     }
                     if brand.clicked() {
@@ -1982,11 +1886,7 @@ impl App {
                     if let Some((total, free)) = self.disk {
                         ui.label(
                             RichText::new(fill(
-                                t(
-                                    lang,
-                                    "磁盘 {} · 已用 {} · 剩余 {}",
-                                    "Disk {} · used {} · free {}",
-                                ),
+                                t(lang, Text::DiskUsage),
                                 &[
                                     &fmt_size(total),
                                     &fmt_size(total.saturating_sub(free)),
@@ -2019,14 +1919,14 @@ impl App {
                 let (count, total) = self.selection_summary();
                 ui.label(
                     RichText::new(fill(
-                        t(lang, "已选 {} 项 · {}", "{} selected · {}"),
+                        t(lang, Text::SelectionSummary),
                         &[&i18n::num(lang, count as u64), &fmt_size(total)],
                     ))
                     .color(if count > 0 { fg_accent(ui) } else { fg_dim(ui) })
                     .size(12.5),
                 );
                 if count > 0 {
-                    if ui.button(t(lang, "复制路径", "Copy paths")).clicked() {
+                    if ui.button(t(lang, Text::CopyPaths)).clicked() {
                         let mut paths: Vec<String> = self
                             .sel
                             .iter()
@@ -2035,16 +1935,12 @@ impl App {
                         paths.sort();
                         ui.ctx().copy_text(paths.join("\r\n"));
                         let msg = fill(
-                            t(
-                                lang,
-                                "已复制 {} 条路径到剪贴板",
-                                "Copied {} path(s) to the clipboard",
-                            ),
+                            t(lang, Text::CopiedPaths),
                             &[&i18n::num(lang, paths.len() as u64)],
                         );
                         self.flash(msg);
                     }
-                    if ui.button(t(lang, "打开", "Open")).clicked() {
+                    if ui.button(t(lang, Text::Open)).clicked() {
                         if let Some(id) = self.sel.iter().next().copied() {
                             let p = self.tree.path_of(id);
                             let is_dir = self.tree.get(id).is_dir;
@@ -2052,18 +1948,14 @@ impl App {
                         }
                     }
                     let btn = egui::Button::new(
-                        RichText::new(t(lang, "删除", "Delete"))
+                        RichText::new(t(lang, Text::Delete))
                             .color(Color32::WHITE)
                             .size(12.5),
                     )
                     .fill(Color32::from_rgb(196, 62, 52));
                     if ui
                         .add(btn)
-                        .on_hover_text(t(
-                            lang,
-                            "删除勾选 / 选中的项（会先弹确认框，默认进回收站）",
-                            "Delete the checked / selected items (asks first; goes to the Recycle Bin by default)",
-                        ))
+                        .on_hover_text(t(lang, Text::TooltipDelete))
                         .clicked()
                     {
                         let ids: Vec<u32> = self.sel.iter().copied().collect();
@@ -2108,24 +2000,24 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(t(lang, "空间大户", "Biggest files"))
+                        RichText::new(t(lang, Text::BiggestFiles))
                             .strong()
                             .size(15.0),
                     );
                     ui.label(
-                        RichText::new(t(lang, "单个文件 Top 50", "Top 50 single files"))
+                        RichText::new(t(lang, Text::TopFilesTitle))
                             .size(12.0)
                             .color(fg_dim(ui)),
                     );
                 });
                 ui.horizontal(|ui| {
                     if ui
-                        .button(t(lang, "扫描当前目录", "Scan this folder"))
+                        .button(t(lang, Text::ScanThisFolder))
                         .clicked()
                     {
                         self.compute_top();
                     }
-                    if self.top_files.is_some() && ui.button(t(lang, "清除", "Clear")).clicked() {
+                    if self.top_files.is_some() && ui.button(t(lang, Text::Clear)).clicked() {
                         self.top_files = None;
                     }
                 });
@@ -2137,7 +2029,7 @@ impl App {
                     let root_path = self.tree.path_of(*root_id);
                     if list.is_empty() {
                         ui.label(
-                            RichText::new(t(lang, "这里没有文件", "No files here"))
+                            RichText::new(t(lang, Text::NoFilesHere))
                                 .color(fg_dim(ui)),
                         );
                     }
@@ -2173,11 +2065,7 @@ impl App {
                         });
                 } else {
                     ui.label(
-                        RichText::new(t(
-                            lang,
-                            "点「扫描当前目录」，把这一层子树里最占地方的文件揪出来。",
-                            "Hit “Scan this folder” to surface the largest files in this subtree.",
-                        ))
+                        RichText::new(t(lang, Text::EmptyTopFilesHint))
                         .color(fg_dim(ui))
                         .size(12.0),
                     );
@@ -2187,7 +2075,7 @@ impl App {
                 }
                 if let Some(p) = copy {
                     ui.ctx().copy_text(p);
-                    self.flash(t(lang, "已复制路径", "Path copied"));
+                    self.flash(t(lang, Text::PathCopied));
                 }
                 ui.add_space(2.0);
             });
@@ -2207,42 +2095,30 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(70.0);
                     let text = if !self.started {
-                        t(
-                            lang,
-                            "点「扫描」开始，或用「浏览…」选个目录（选了会自动扫）",
-                            "Click “Scan” to start, or pick a folder with “Browse…” (it scans right away)",
-                        )
+                        t(lang, Text::EmptyListHint)
                     } else if cached_here {
-                        t(
-                            lang,
-                            "这层的体积来自缓存，明细还没展开",
-                            "This folder's size comes from the cache; details not expanded yet",
-                        )
+                        t(lang, Text::CachedNotExpanded)
                     } else if pending && self.scanning {
-                        t(lang, "正在扎进这一层…", "Diving into this folder…")
+                        t(lang, Text::DivingIn)
                     } else if empty_dir {
-                        t(lang, "这个目录是空的", "This folder is empty")
+                        t(lang, Text::FolderIsEmpty)
                     } else {
-                        t(lang, "没有匹配过滤条件的项", "Nothing matches the current filters")
+                        t(lang, Text::NoMatches)
                     };
                     let mut txt = text.to_string();
                     if !self.scanning && !empty_dir {
                         let size_txt = if self.min_size > 0 {
                             format!("≥ {}", fmt_size(self.min_size))
                         } else {
-                            t(lang, "不限", "any").to_string()
+                            t(lang, Text::AnyValue).to_string()
                         };
                         let name_txt = if self.filter.is_empty() {
-                            t(lang, "无", "none")
+                            t(lang, Text::NoneValue)
                         } else {
                             &self.filter
                         };
                         txt.push_str(&fill(
-                            t(
-                                lang,
-                                "\n\n当前过滤：大小 {} / 名称「{}」",
-                                "\n\nFilters: size {} / name “{}”",
-                            ),
+                            t(lang, Text::FiltersTooltip),
                             &[&size_txt, name_txt],
                         ));
                     }
@@ -2251,11 +2127,7 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(fill(
-                                t(
-                                    lang,
-                                    "缓存记录：{} · {} 个文件",
-                                    "Cached: {} · {} files",
-                                ),
+                                t(lang, Text::CacheRecord),
                                 &[
                                     &fmt_size(cur_size),
                                     &i18n::num(lang, self.tree.get(self.current).files),
@@ -2266,11 +2138,7 @@ impl App {
                         );
                         ui.add_space(4.0);
                         if ui
-                            .button(t(
-                                lang,
-                                "展开这一层（只扫这个目录）",
-                                "Expand this folder (scan just this one)",
-                            ))
+                            .button(t(lang, Text::TooltipExpandCached))
                             .clicked()
                         {
                             expand_clicked = Some(self.current);
@@ -2281,11 +2149,7 @@ impl App {
                         && (self.min_size > 0 || !self.filter.is_empty() || self.dirs_only)
                     {
                         if ui
-                            .button(t(
-                                lang,
-                                "清除全部过滤，显示所有项",
-                                "Clear all filters and show everything",
-                            ))
+                            .button(t(lang, Text::TooltipClearFilters))
                             .clicked()
                         {
                             self.min_size = 0;
@@ -2340,7 +2204,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(format!("{}{}", t(lang, "名称", "Name"), arrow))
+                                    RichText::new(format!("{}{}", t(lang, Text::ColName), arrow))
                                         .strong()
                                         .size(13.0),
                                 )
@@ -2361,7 +2225,7 @@ impl App {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(format!("{}{}", t(lang, "大小", "Size"), arrow))
+                                        RichText::new(format!("{}{}", t(lang, Text::ColSize), arrow))
                                             .strong()
                                             .size(13.0),
                                     )
@@ -2375,7 +2239,7 @@ impl App {
                     });
                     header.col(|ui| {
                         ui.label(
-                            RichText::new(t(lang, "占父目录比", "Share of parent"))
+                            RichText::new(t(lang, Text::ColShare))
                                 .strong()
                                 .size(13.0),
                         );
@@ -2390,7 +2254,7 @@ impl App {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(format!("{}{}", t(lang, "内容", "Contents"), arrow))
+                                        RichText::new(format!("{}{}", t(lang, Text::ColContents), arrow))
                                             .strong()
                                             .size(13.0),
                                     )
@@ -2414,7 +2278,7 @@ impl App {
                                     egui::Button::new(
                                         RichText::new(format!(
                                             "{}{}",
-                                            t(lang, "修改时间", "Modified"),
+                                            t(lang, Text::ColModified),
                                             arrow
                                         ))
                                         .strong()
@@ -2452,34 +2316,26 @@ impl App {
                             ui.label(RichText::new(&n.name).color(color).size(13.5));
                             if n.link {
                                 ui.label(
-                                    RichText::new(t(lang, "链接", "link"))
+                                    RichText::new(t(lang, Text::LinkWord))
                                         .size(11.0)
                                         .color(fg_dim(ui)),
                                 );
                             }
-                            // 「缓存 · 重算」贴到名称列右边缘：跟着名字走的话，
-                            // 名字短的目录（Users / Windows）标签就落在行名区里，
-                            // 想点这一行会误触发重算。
+                            // The "cached · recount" chip hugs the right edge of the name column: following the name
+                            // would drop the chip of short folders (Users / Windows) inside the row label area,
+                            // so clicking the row would trigger a recount by mistake.
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if n.cached {
                                     let tag = ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new(t(
-                                                    lang,
-                                                    "缓存 · 重算",
-                                                    "cached · recount",
-                                                ))
+                                                RichText::new(t(lang, Text::CachedRecount))
                                                 .size(10.5)
                                                 .color(fg_accent(ui)),
                                             )
                                             .frame(false),
                                         )
-                                        .on_hover_text(t(
-                                            lang,
-                                            "这个体积取自上次扫描（目录 LastWriteTime 没变）。\n点一下：只把这个目录逐文件重算一遍",
-                                            "This size came from the last scan (folder LastWriteTime unchanged).\nClick to recount just this folder, file by file.",
-                                        ));
+                                        .on_hover_text(t(lang, Text::TooltipCachedRecount));
                                     if tag.clicked() {
                                         recompute = Some(id);
                                     }
@@ -2497,7 +2353,7 @@ impl App {
                         row.col(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let text = if n.is_pending_dir() {
-                                    RichText::new(t(lang, "统计中…", "counting…"))
+                                    RichText::new(t(lang, Text::Counting))
                                         .size(12.5)
                                         .color(fg_dim(ui))
                                 } else {
@@ -2544,7 +2400,7 @@ impl App {
                                         "—".to_string()
                                     } else {
                                         fill(
-                                            t(lang, "{} 文件", "{} files"),
+                                            t(lang, Text::FilesCount),
                                             &[&i18n::num(lang, n.files)],
                                         )
                                     };
@@ -2580,52 +2436,36 @@ impl App {
                             dbl = Some(id);
                         }
                         resp.context_menu(|ui| {
-                            if ui.button(t(lang, "进入 / 打开", "Open")).clicked() {
+                            if ui.button(t(lang, Text::EnterOpen)).clicked() {
                                 menu_enter = Some(id);
                                 ui.close();
                             }
                             if n.is_dir
                                 && ui
-                                    .button(t(
-                                        lang,
-                                        "重新计算这个目录（忽略缓存）",
-                                        "Recount this folder (ignore cache)",
-                                    ))
-                                    .on_hover_text(t(
-                                        lang,
-                                        "不管缓存怎么说，逐文件重新数一遍",
-                                        "Count every file again, whatever the cache says",
-                                    ))
+                                    .button(t(lang, Text::RecountThisFolder))
+                                    .on_hover_text(t(lang, Text::TooltipRecountThisFolder))
                                     .clicked()
                             {
                                 recompute = Some(id);
                                 ui.close();
                             }
                             if ui
-                                .button(t(
-                                    lang,
-                                    "在资源管理器中显示",
-                                    "Show in Explorer",
-                                ))
+                                .button(t(lang, Text::ShowInExplorer))
                                 .clicked()
                             {
                                 menu_reveal = Some(id);
                                 ui.close();
                             }
-                            if ui.button(t(lang, "复制完整路径", "Copy full path")).clicked() {
+                            if ui.button(t(lang, Text::CopyFullPath)).clicked() {
                                 menu_copy = Some(id);
                                 ui.close();
                             }
                             ui.separator();
                             if ui
                                 .button(
-                                    RichText::new(t(lang, "删除…", "Delete…")).color(fg_warn(ui)),
+                                    RichText::new(t(lang, Text::DeleteEllipsis)).color(fg_warn(ui)),
                                 )
-                                .on_hover_text(t(
-                                    lang,
-                                    "先弹确认框，默认进回收站",
-                                    "Asks first; goes to the Recycle Bin by default",
-                                ))
+                                .on_hover_text(t(lang, Text::TooltipDeleteDefault))
                                 .clicked()
                             {
                                 menu_delete = Some(id);
@@ -2662,7 +2502,7 @@ impl App {
             if let Some(id) = menu_copy {
                 let p = self.tree.path_of(id).display().to_string();
                 ui.ctx().copy_text(p);
-                self.flash(t(lang, "已复制路径", "Path copied"));
+                self.flash(t(lang, Text::PathCopied));
             }
             if let Some(id) = recompute {
                 self.recompute_dir(id);
@@ -2685,15 +2525,11 @@ impl eframe::App for App {
         if ctx.theme() != want {
             ctx.set_theme(want);
         }
-        // 标题跟着语言走（启动时那个标题只是中文版的默认值）
+        // The title follows the language (the one set at startup is only the Chinese default)
         if self.title_lang != Some(self.lang) {
             self.title_lang = Some(self.lang);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(
-                t(
-                    self.lang,
-                    "WhoBig · 谁占得大",
-                    "WhoBig · who's taking the space",
-                )
+                t(self.lang, Text::AppTitle)
                 .to_string(),
             ));
         }
@@ -2704,7 +2540,7 @@ impl eframe::App for App {
         if self.scanning {
             ctx.request_repaint_after(Duration::from_millis(70));
         } else if self.auto_refresh || self.delete_job.is_some() {
-            // 空闲时也要有节拍：不然用户在外面删了东西，界面永远等不到下一帧
+            // Keep a beat even when idle: otherwise a delete made in Explorer never reaches the next frame
             ctx.request_repaint_after(Duration::from_millis(300));
         }
         self.handle_keys(&ctx);
@@ -2773,9 +2609,9 @@ fn heat(frac: f32) -> Color32 {
     Color32::from_rgb(r, g, 96)
 }
 
-// ---- 进度条：绿色渐变 + 高光/暗边，做出一点立体感 ----
+// ---- Progress bar: green gradient plus highlight / dark edge, for a little depth ----
 
-/// 给任意色块加一点「圆柱」感：上半段提亮、下半段压暗、顶部一条高光线
+/// Give any filled block a "cylinder" feel: brighter top half, darker bottom half, a highlight line on top
 fn paint_glossy(painter: &egui::Painter, rect: egui::Rect, base: Color32) {
     let r = CornerRadius::same(3);
     painter.rect_filled(rect, r, shade(base, 0.82));
@@ -2826,7 +2662,7 @@ fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32) {
     let p = ui.painter();
     let radius = CornerRadius::same(7);
 
-    // 凹槽：外深内浅，看起来像嵌进去的槽
+    // Groove: darker outside, lighter inside, so it reads as a slot
     let track = if is_dark(ui) {
         Color32::from_rgb(26, 32, 28)
     } else {
@@ -2852,8 +2688,8 @@ fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32) {
         egui::vec2(((rect.width() - 2.0) * frac).max(0.0), rect.height() - 2.0),
     );
     if fill.width() > 1.5 {
-        // 竖向渐变：顶部亮绿 → 中段正绿 → 底部深绿，用横向色带逼近渐变，
-        // 首末带单独给圆角，这样填充块整体还是个药丸形，不会在圆角处露出方角。
+        // Vertical gradient: bright green on top, solid in the middle, deep green at the bottom,
+        // approximated with horizontal bands. First and last bands get the rounding so the pill shape holds.
         const BANDS: usize = 14;
         let top_c = Color32::from_rgb(158, 228, 156);
         let mid_c = Color32::from_rgb(58, 172, 86);
@@ -2895,7 +2731,7 @@ fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32) {
             p.rect_filled(band, cr, c);
         }
         let _ = radius;
-        // 顶部一条白色高光线：立体感主要来自这里
+        // A white highlight line on top: most of the depth comes from here
         let shine = egui::Rect::from_min_max(
             egui::pos2(fill.min.x + 3.0, fill.min.y + 1.4),
             egui::pos2((fill.max.x - 3.0).max(fill.min.x + 4.0), fill.min.y + 2.6),
@@ -2905,7 +2741,7 @@ fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32) {
             CornerRadius::same(1),
             Color32::from_rgba_unmultiplied(255, 255, 255, 130),
         );
-        // 右端一道暗边，做出「凸起」的收口
+        // A dark edge at the right end to close the raised shape
         if fill.width() > 8.0 {
             let edge = egui::Rect::from_min_max(
                 egui::pos2(fill.max.x - 1.4, fill.min.y + 2.0),
@@ -2919,7 +2755,7 @@ fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32) {
         }
     }
 
-    // 百分比文字：填充过半用白字，否则用普通文字色
+    // Percentage text: white once the fill passes halfway, the normal text colour otherwise
     let pct = format!("{:.0}%", frac * 100.0);
     let text_color = if frac > 0.55 {
         Color32::WHITE
@@ -2937,7 +2773,7 @@ fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32) {
     );
 }
 
-// ---- 颜色全部按当前主题推导，浅色主题下不会出现「浅底 + 浅字」 ----
+// ---- All colours derive from the current theme, so light mode never pairs pale on pale ----
 
 fn is_dark(ui: &egui::Ui) -> bool {
     ui.visuals().dark_mode
@@ -3021,24 +2857,24 @@ fn size_tint(ui: &egui::Ui, bytes: u64) -> Color32 {
 mod tests {
     use super::*;
 
-    /// 语言优先级：命令行 > 上次记忆 > 编译特性，且记忆能被命令行显式覆盖
+    /// Language priority: command line > remembered choice > compile feature, and the command line wins
     #[test]
     fn language_priority_prefers_args_then_memory() {
         let none = vec![];
         let en = vec!["--en".to_string()];
         let zh = vec!["--zh".to_string()];
 
-        // 记忆优先于编译特性
+        // the memory beats the compile feature
         assert_eq!(lang_from_args(&none, None), default_lang());
         assert_eq!(lang_from_args(&none, Some(true)), Lang::En);
         assert_eq!(lang_from_args(&none, Some(false)), Lang::Zh);
 
-        // 命令行压过记忆
+        // the command line beats the memory
         assert_eq!(lang_from_args(&en, Some(false)), Lang::En);
         assert_eq!(lang_from_args(&zh, Some(true)), Lang::Zh);
     }
 
-    /// 记住的主题能跨启动生效，且 --light 能临时压掉它
+    /// A remembered theme survives a restart, and --light can override it
     #[test]
     fn remembered_theme_is_restored_and_can_be_overridden() {
         let args = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -3048,14 +2884,14 @@ mod tests {
         assert!(dark_from_args(&args(&["--dark"]), Some(false)));
     }
 
-    /// 切换语言 / 主题后写盘，下一次读回来就是刚才的选择
+    /// Toggling language / theme writes the file, and the next load returns the same choice
     #[test]
     fn toggling_writes_settings_and_survives_reload() {
         let dir = std::env::temp_dir().join(format!("whobig-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let file = dir.join("settings.txt");
         std::fs::create_dir_all(&dir).unwrap();
-        // 用 WHOBIG_SETTINGS 把落盘位置指到临时目录，别碰用户真实配置
+        // Point the settings file at a temp dir via WHOBIG_SETTINGS so the real config is untouched
         unsafe { std::env::set_var("WHOBIG_SETTINGS", &file) };
 
         let mut app = App::blank();
@@ -3065,7 +2901,7 @@ mod tests {
         app.lang = Lang::En;
         app.save_prefs();
 
-        let back = settings::load().expect("应该能读回刚存的选择");
+        let back = settings::load().expect("settings just written should load back");
         assert!(back.english);
         assert!(back.dark);
         assert_eq!(lang_from_args(&[], Some(back.english)), Lang::En);
@@ -3075,16 +2911,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 构造一棵固定的小树：
-    /// 0 根
-    /// ├─ 1 big_dir     (dir, 1000, 已统计)
-    /// ├─ 2 mid_dir     (dir,  500, 已统计)
+    /// Build a fixed little tree:
+    /// 0 root
+    /// ├─ 1 big_dir     (dir, 1000, counted)
+    /// ├─ 2 mid_dir     (dir,  500, counted)
     /// ├─ 3 small_file  (file,  30)
     /// └─ 4 tiny_file   (file,  10)
-    /// 1 下面挂 5 (file, 400)
+    /// 1 also holds 5 (file, 400)
     fn mock_app() -> App {
         let mut app = App::blank();
-        app.min_size = 0; // 测试用小体积数据，关掉阀值
+        app.min_size = 0; // tiny test sizes: disable the threshold
         app.tree.clear();
         let root = Node::new("C:\\demo".to_string(), None, true);
         app.tree.push(root);
@@ -3154,7 +2990,7 @@ mod tests {
         app.apply_click(1, false, egui::Modifiers::default());
         app.apply_click(2, false, ctrl());
         assert_eq!(sel_vec(&app), vec![1, 2]);
-        app.apply_click(2, false, ctrl()); // 再点一次取消
+        app.apply_click(2, false, ctrl()); // click again to deselect
         assert_eq!(sel_vec(&app), vec![1]);
     }
 
@@ -3172,15 +3008,15 @@ mod tests {
     #[test]
     fn shift_click_selects_range_in_view_order() {
         let mut app = mock_app();
-        // 默认按大小倒序：1(1000), 2(500), 3(30), 4(10)
+        // Default order is size descending: 1(1000), 2(500), 3(30), 4(10)
         let rows = app.rows_for_view();
         assert_eq!(rows, vec![1, 2, 3, 4]);
 
-        app.apply_click(1, false, egui::Modifiers::default()); // 锚点
-        app.apply_click(3, false, shift()); // 连选 1..3
+        app.apply_click(1, false, egui::Modifiers::default()); // anchor
+        app.apply_click(3, false, shift()); // range 1..3
         assert_eq!(sel_vec(&app), vec![1, 2, 3]);
 
-        // 反向连选
+        // Reverse range selection
         app.apply_click(4, false, egui::Modifiers::default());
         app.apply_click(2, false, shift());
         assert_eq!(sel_vec(&app), vec![2, 3, 4]);
@@ -3203,7 +3039,7 @@ mod tests {
         assert_eq!(app.rows_for_view(), vec![5]);
         app.go_up();
         assert_eq!(app.current, 0);
-        // 文件不会改变当前目录
+        // A file never changes the current folder
         app.enter_or_open(1);
         app.enter_or_open(5);
         assert_eq!(app.current, 1);
@@ -3214,7 +3050,7 @@ mod tests {
         let mut app = mock_app();
         app.sort_key = SortKey::Name;
         app.sort_desc = false;
-        assert_eq!(app.rows_for_view(), vec![1, 2, 3, 4]); // big,mid,small,tiny 字典序
+        assert_eq!(app.rows_for_view(), vec![1, 2, 3, 4]); // big,mid,small,tiny lexicographic
 
         app.sort_key = SortKey::Size;
         app.sort_desc = true;
@@ -3245,7 +3081,7 @@ mod tests {
         assert_eq!(dir.display().to_string(), "C:\\Windows");
         assert_eq!(name.as_deref(), Some("System32"));
 
-        // 盘符根上就没有上一层了
+        // A drive root has no level above
         app.tree.nodes[0].name = "C:\\".to_string();
         assert!(app.root_parent_target().is_none());
     }
@@ -3266,12 +3102,12 @@ mod tests {
         assert_eq!(app.path_input, inner.display().to_string());
         assert!(app.tree.get(0).parent.is_none());
 
-        // 停在扫描根上点「上一级」：应该退到磁盘上的父目录并重新扫描
+        // Pressing Up on the scan root should go to the parent folder on disk and rescan it
         app.go_up();
         let outer = base.join("outer");
         assert_eq!(app.path_input, outer.display().to_string());
         pump(&mut app);
-        // 刚离开的 inner 目录应被自动选中，方便继续往上找
+        // The inner folder we just left should be selected, so the user can keep walking up
         let picked: Vec<String> = app
             .sel
             .iter()
@@ -3306,7 +3142,7 @@ mod tests {
         );
         assert_eq!(first.tree.get(0).files, 3);
 
-        // 第二次：目录 mtime 全都没变，应该整棵子树都走缓存
+        // Second pass: no mtime changed, so the whole subtree comes from the cache
         let mut second = App::blank();
         second.min_size = 0;
         second.start_scan_full(base.clone(), true, Some(cache_file.clone()));
@@ -3318,7 +3154,7 @@ mod tests {
             "size must match when the cache is reused"
         );
         assert_eq!(second.tree.get(0).files, 3);
-        // 根下的 a 目录应该是「体积已知、明细未展开」的缓存节点
+        // Folder a under the root should be a cache node with a known size and no details
         let a_id = second.tree.get(0).children[0];
         let a = second.tree.get(a_id);
         assert!(a.cached, "a should be marked as cached");
@@ -3327,7 +3163,7 @@ mod tests {
             "cache-hit nodes keep their children lazy"
         );
 
-        // 展开它：只扫这一层，明细应补上
+        // Expand it: only this layer is scanned and the details should appear
         second.expand_dir(a_id);
         pump(&mut second);
         assert!(
@@ -3378,14 +3214,14 @@ mod tests {
             .collect();
         assert!(names.contains(&"big".to_string()), "{names:?}");
 
-        // 目录 mtime 是秒级的：先等一秒，再「在资源管理器里」删掉 big
+        // Folder mtimes are second-granular: wait a second, then delete big "in Explorer"
         std::thread::sleep(Duration::from_millis(1200));
         std::fs::remove_dir_all(base.join("big")).unwrap();
 
         app.check_disk_change();
         assert!(app.stale, "deleting a folder should be noticed");
 
-        // 变化稳定一会儿后自动重扫
+        // Once the change is stable for a moment it rescans automatically
         app.stale_since = Some(Instant::now() - Duration::from_secs(2));
         app.maybe_auto_refresh();
         assert!(app.scanning, "should trigger an auto refresh");
@@ -3425,7 +3261,7 @@ mod tests {
             delete_guard(std::path::Path::new("C:\\__no_such_path_9f3__")).is_err(),
             "missing paths must be blocked"
         );
-        // Windows 里面的任何东西都不许删
+        // Nothing inside Windows may be deleted
         assert!(
             delete_guard(std::path::Path::new("C:\\Windows\\System32")).is_err(),
             "System32 must not be deletable"
@@ -3434,7 +3270,7 @@ mod tests {
             delete_guard(std::path::Path::new("C:\\Windows\\Temp\\a.txt")).is_err(),
             "files under Windows must not be deletable"
         );
-        // 盘符根下的系统文件
+        // System files at a drive root
         assert!(
             delete_guard(std::path::Path::new("C:\\pagefile.sys")).is_err(),
             "the page file must not be deletable"
@@ -3443,7 +3279,7 @@ mod tests {
             delete_guard(std::path::Path::new("C:\\bootmgr")).is_err(),
             "boot files must not be deletable"
         );
-        // 程序自己所在的目录链
+        // The directory chain the program itself lives in
         let exe = std::env::current_exe().unwrap();
         assert!(
             delete_guard(exe.parent().unwrap()).is_err(),
@@ -3465,7 +3301,7 @@ mod tests {
         app.start_scan_full(base.clone(), true, Some(cache_file));
         pump(&mut app);
 
-        // 当前目录本身不许删
+        // The current folder itself cannot be deleted
         let cur = app.current;
         app.ask_delete(vec![cur]);
         assert!(
@@ -3473,7 +3309,7 @@ mod tests {
             "the current folder must not reach the confirm dialog"
         );
 
-        // 子项可以进确认框
+        // Children may go into the confirmation dialog
         let child = app.tree.get(cur).children[0];
         app.ask_delete(vec![child]);
         let req = app
@@ -3526,11 +3362,11 @@ mod tests {
         pump(&mut app);
         assert_eq!(app.tree.get(0).size, 1000);
 
-        // 在 a 里加个 500 字节的文件（a 的 LastWriteTime 会变，但根节点不变）
+        // Add a 500-byte file inside a (a's LastWriteTime changes, the root's does not)
         std::fs::write(base.join("a").join("y.bin"), vec![0u8; 500]).unwrap();
         let a_id = app.tree.get(0).children[0];
 
-        // 单目录「对冲缓存」：忽略缓存重算 a
+        // Recount one folder ignoring the cache
         app.recompute_dir(a_id);
         pump(&mut app);
         assert_eq!(
@@ -3545,7 +3381,7 @@ mod tests {
         );
         assert_eq!(app.tree.get(a_id).files, 2);
         assert!(!app.tree.get(a_id).cached);
-        // 新值应该已经写回缓存
+        // The new value should already be written back to the cache
         let map = cache::load(&cache_file);
         let key = cache::key(&base.join("a"));
         assert_eq!(map.get(&key).map(|e| e.size), Some(1500));
@@ -3567,11 +3403,11 @@ mod tests {
         app.min_size = 0;
         app.start_scan_full(base.clone(), true, Some(cache_file.clone()));
         if let Some(c) = &app.cancel {
-            c.cancel(); // 立刻取消，模拟「扫到一半被关掉」
+            c.cancel(); // cancel immediately, simulating "closed mid-scan"
         }
         pump(&mut app);
 
-        // 缓存里每一条都必须等于磁盘上的真实体积 —— 也就是只可能是「算完了的目录」
+        // Every cache entry must equal the real size on disk — i.e. only fully counted folders
         for (k, e) in cache::load(&cache_file) {
             let p = std::path::PathBuf::from(&k);
             if p.exists() {
@@ -3609,9 +3445,9 @@ mod tests {
     #[test]
     fn denominator_uses_children_sum_while_pending() {
         let mut app = mock_app();
-        app.tree.nodes[0].done = false; // 根目录还在统计，自身 size 仍是 0
+        app.tree.nodes[0].done = false; // the root is still counting, its own size is still 0
         app.tree.nodes[0].size = 0;
-        // 子项 big_dir 1000 + mid_dir 500 + small_file 30 + tiny_file 10 = 1540
+        // children: big_dir 1000 + mid_dir 500 + small_file 30 + tiny_file 10 = 1540
         assert_eq!(app.view_denominator(0), 1540);
 
         app.tree.nodes[0].done = true;
@@ -3624,7 +3460,7 @@ mod tests {
         let mut app = mock_app();
         app.min_size = 100;
         app.cache = None;
-        // big_dir(1000) / mid_dir(500) 留下；small_file(30) / tiny_file(10) 被隐藏
+        // big_dir(1000) / mid_dir(500) stay; small_file(30) / tiny_file(10) are hidden
         assert_eq!(app.rows_for_view(), vec![1, 2]);
 
         app.min_size = 0;
@@ -3636,7 +3472,7 @@ mod tests {
     fn pending_dirs_bypass_threshold() {
         let mut app = mock_app();
         app.min_size = 100_000;
-        app.tree.nodes[2].done = false; // mid_dir 仍在统计，体积还是 500
+        app.tree.nodes[2].done = false; // mid_dir is still counting, size stays 500
         app.cache = None;
         assert_eq!(app.rows_for_view(), vec![2]);
     }
@@ -3644,7 +3480,7 @@ mod tests {
     #[test]
     fn pending_dirs_sort_last() {
         let mut app = mock_app();
-        app.tree.nodes[2].done = false; // mid_dir 还在统计
+        app.tree.nodes[2].done = false; // mid_dir still counting
         app.cache = None;
         let rows = app.rows_for_view();
         assert_eq!(*rows.last().unwrap(), 2);

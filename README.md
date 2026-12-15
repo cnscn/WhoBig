@@ -27,7 +27,7 @@ whobig/
 │   ├── scan.rs       # scanning core: background thread walks the tree, results stream in
 │   ├── model.rs      # directory tree (flat arena + indices)
 │   ├── cache.rs      # folder mtime → size cache
-│   ├── i18n.rs       # Chinese / English strings and number formatting
+│   ├── i18n.rs       # every bilingual string; the code only refers to keys
 │   ├── settings.rs   # remembers the chosen language and theme
 │   └── util.rs       # formatting, recycle-bin delete, delete guard, disk info
 ├── assets/           # app icon (compiled into the exe)

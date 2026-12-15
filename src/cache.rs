@@ -1,22 +1,22 @@
-//! 目录体积缓存：把「上次扫到的目录体积」按 路径 -> (目录最后写入时间, 体积, 文件数…) 存盘。
+//! Folder-size cache: stores "the size each folder had last time" as path -> (mtime, size, files...).
 //!
-//! 复用的判定只有一个：目录自身的 LastWriteTime 没变。
-//! NTFS 上目录的 LastWriteTime 在「目录里新增/删除/改名任何条目」时都会变，
-//! 所以没变就说明这棵子树的**结构**没动，可以直接拿上次的体积，不用进去数文件。
-//! 代价（诚实说明）：目录里已有文件被原地写大/写小（日志、虚拟机镜像、数据库文件）
-//! 不会改父目录的 LastWriteTime，这种变化只能靠「全量重扫」或等目录本身变更才能发现。
-//! 因此界面上会把「来自缓存的体积」标出来，并保留一个全量重扫按钮。
+//! Reuse has exactly one condition: the folder's own LastWriteTime is unchanged.
+//! On NTFS a folder's LastWriteTime moves whenever an entry inside is added, removed or renamed,
+//! so an unchanged mtime means the subtree's **structure** did not move: reuse the old size.
+//! The honest cost: a file already inside that grows or shrinks in place (logs, VM images, databases)
+//! never touches the parent's LastWriteTime; only a full rescan or a structural change reveals it.
+//! That is why cached sizes are marked in the UI and a full-rescan button is kept around.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const HEADER: &str = "whobig-cache v1";
-/// 老名字写过的文件头，读到也认（改名后不至于把老缓存当成损坏）
+/// File header written by earlier names; still accepted so a rename does not look like corruption
 const LEGACY_HEADERS: [&str; 2] = ["whofat-cache v1", "whomax-cache v1"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Entry {
-    /// 目录自身的 LastWriteTime（unix 秒）
+    /// The folder's own LastWriteTime (unix seconds)
     pub mtime: u64,
     pub size: u64,
     pub files: u64,
@@ -24,13 +24,13 @@ pub struct Entry {
     pub errors: u32,
 }
 
-/// 缓存键统一用小写路径，避免 C:\Windows 与 c:\windows 被当成两个目录
+/// Cache keys use lower-case paths so C:\Windows and c:\windows are the same folder
 pub fn key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
 pub fn cache_path() -> PathBuf {
-    // 允许用环境变量指定（测试、便携部署都方便）；老名字的变量还认
+    // Can be overridden by an environment variable (handy for tests and portable setups); old names still work
     if let Some(p) = std::env::var_os("WHOBIG_CACHE_FILE")
         .or_else(|| std::env::var_os("WHOFAT_CACHE_FILE"))
         .or_else(|| std::env::var_os("WHOMAX_CACHE_FILE"))
@@ -41,7 +41,7 @@ pub fn cache_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let new = base.join("whobig").join("foldersize.cache");
-    // 前两代叫 whofat / whomax，缓存文件搬一次家，省得重新全量扫
+    // The previous names were whofat / whomax; migrating the cache file saves a full rescan
     if !new.exists() {
         for old_name in ["whofat", "whomax"] {
             let old = base.join(old_name).join("foldersize.cache");
@@ -104,9 +104,9 @@ pub fn load(path: &Path) -> HashMap<String, Entry> {
     map
 }
 
-/// 返回是否真的落盘成功。
-/// 原来失败是静默的：杀软/别的进程临时占着文件时 `rename` 会失败，
-/// 结果「重算完了但缓存还是旧值」，下次刷新又打回原样，看着像缓存坏了。
+/// Returns whether the write really reached the disk.
+/// Failures used to be silent: an antivirus or another process holding the file makes `rename` fail,
+/// leaving "recounted but the cache still has the old value", which looks like a broken cache.
 pub fn save(path: &Path, map: &HashMap<String, Entry>) -> bool {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -123,10 +123,10 @@ pub fn save(path: &Path, map: &HashMap<String, Entry>) -> bool {
             e.mtime, e.size, e.files, e.dirs, e.errors, k
         ));
     }
-    // 先写临时文件再改名，避免写一半断电留下坏缓存
+    // Write a temp file then rename, so a power cut cannot leave a half-written cache
     let tmp = path.with_extension("tmp");
     if std::fs::write(&tmp, &out).is_err() {
-        // 连临时文件都写不了，直接覆盖原文件试一次
+        // Not even the temp file could be written: try overwriting the real file once
         return std::fs::write(path, &out).is_ok();
     }
     for _ in 0..3 {
@@ -135,7 +135,7 @@ pub fn save(path: &Path, map: &HashMap<String, Entry>) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(80));
     }
-    // 改名一直被占用：退化成直接覆盖（非原子，但总比丢掉这一轮的统计好）
+    // The rename stayed blocked: fall back to overwriting (not atomic, but better than losing this round)
     let ok = std::fs::write(path, &out).is_ok();
     let _ = std::fs::remove_file(&tmp);
     ok

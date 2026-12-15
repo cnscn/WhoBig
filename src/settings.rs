@@ -1,22 +1,22 @@
-//! 界面偏好（默认语言 / 主题）的落盘记忆。
+//! On-disk memory for UI preferences (default language / theme).
 //!
-//! 用户切过一次语言或主题，下次启动就应该还是那样。
-//! 文件放在 `%LOCALAPPDATA%\whobig\settings.txt`，纯 key=value，只认下面两行：
+//! Once the user toggles the language or the theme, the next launch should look the same.
+//! The file lives at `%LOCALAPPDATA%\whobig\settings.txt` as plain key=value, and only two keys count:
 //!
 //! ```text
 //! lang=en
 //! theme=dark
 //! ```
 //!
-//! 解析是宽容的：读不到、写坏了、键名不认识，一律当「没有记忆」，回落到编译期默认值。
+//! Parsing is forgiving: unreadable, corrupted or unknown keys simply mean "no memory", and the compile-time default wins.
 
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// 界面默认语言是否英文
+    /// Whether English is the default UI language
     pub english: bool,
-    /// 是否深色主题
+    /// Whether the dark theme is on
     pub dark: bool,
 }
 
@@ -29,7 +29,7 @@ impl Default for Settings {
     }
 }
 
-/// 设置文件位置；`WHOBIG_SETTINGS` 可以覆盖（测试和便携使用都方便）
+/// Settings file location; `WHOBIG_SETTINGS` overrides it (convenient for tests and portable use)
 pub fn path() -> PathBuf {
     if let Some(p) = std::env::var_os("WHOBIG_SETTINGS") {
         return PathBuf::from(p);
@@ -40,23 +40,23 @@ pub fn path() -> PathBuf {
     base.join("whobig").join("settings.txt")
 }
 
-/// 读默认位置的设置；没有记忆时返回 None
+/// Read the settings at the default location; None when nothing was remembered
 pub fn load() -> Option<Settings> {
     load_from(&path())
 }
 
-/// 从指定文件读设置；文件不存在或两个键都没认出来时返回 None
+/// Read settings from a specific file; None when the file is missing or no key was recognised
 pub fn load_from(path: &Path) -> Option<Settings> {
     let text = std::fs::read_to_string(path).ok()?;
     parse(&text)
 }
 
-/// 写到默认位置；失败就算了（不打扰用户）
+/// Write to the default location; failures are ignored (never bother the user)
 pub fn save(settings: &Settings) {
     let _ = save_to(&path(), settings);
 }
 
-/// 写到指定文件
+/// Write to a specific file
 pub fn save_to(path: &Path, settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -69,7 +69,7 @@ pub fn save_to(path: &Path, settings: &Settings) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// 解析设置文本；一个可识别的键都没有时返回 None（区别于「有记忆但都是默认值」）
+/// Parse settings text; None when not a single key was recognised (as opposed to remembered defaults)
 pub fn parse(text: &str) -> Option<Settings> {
     let mut out: Option<Settings> = None;
     for line in text.lines() {
@@ -135,13 +135,13 @@ mod tests {
         assert_eq!(parse(""), None);
         assert_eq!(parse("hello world\nfoo=bar\n"), None);
         assert_eq!(
-            parse("# 注释\nlang=EN\ntheme=Dark\n"),
+            parse("# comment\nlang=EN\ntheme=Dark\n"),
             Some(Settings {
                 english: true,
                 dark: true
             })
         );
-        // 只认出一个键时，另一个键保持默认
+        // When only one key is recognised, the other keeps its default
         assert_eq!(
             parse("theme=light\n"),
             Some(Settings {

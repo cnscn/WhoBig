@@ -1,10 +1,10 @@
-//! 异步扫描器：单线程深度优先遍历，边扫边把「节点创建 / 子树完成 / 进度」分批推给 UI。
+//! Async scanner: a single-threaded depth-first walk that streams node creation, subtree completion and progress to the UI in batches.
 //!
-//! 设计要点：
-//! * 扫描线程独占一棵「逻辑上的树」，节点 id 由自增计数器分配，UI 侧按到达顺序追加，
-//!   因此两边 id 天然一致，不需要额外映射表。
-//! * 消息按批发送（Vec<Item>），避免百万级单条 send 的开销。
-//! * 目录大小采用后序累积：子树扫完才上报一次 Size，UI 立刻能看到这一层的排行。
+//! Design notes:
+//! * the scan thread owns a logical copy of the tree and hands out ids from a counter; the UI appends
+//!   in arrival order, so both sides agree on ids without an extra map.
+//! * messages are batched (Vec<Item>) to avoid the cost of millions of individual sends.
+//! * folder sizes accumulate post-order: a subtree is reported once it is done, so that layer ranks immediately.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,11 +58,11 @@ pub struct Done {
     pub errors: u64,
     pub elapsed_ms: u64,
     pub cancelled: bool,
-    /// 直接复用缓存体积、没有进去数的目录数
+    /// Folders whose size came from the cache without being walked
     pub cache_hits: u64,
-    /// 这些目录一共省下的字节数
+    /// Bytes saved by those folders in total
     pub cache_bytes: u64,
-    /// 这一轮的缓存是否写成功（写失败要让用户知道，不然重算白跑）
+    /// Whether this round's cache write succeeded (a failure must be surfaced, or the recount was wasted)
     pub cache_saved: bool,
 }
 
@@ -82,21 +82,21 @@ impl Cancel {
     }
 }
 
-/// 一次扫描的参数。
+/// Parameters for one scan.
 pub struct Plan {
-    /// 第一个可分配的节点 id（整树扫描是 1，根节点由 UI 自己建）
+    /// First id the scan may hand out (1 for a whole-tree scan; the UI builds the root itself)
     pub first_id: u32,
-    /// 根目录在 UI 树里的 id（子节点都挂到它下面）
+    /// Id of the root in the UI tree (children hang below it)
     pub root_id: u32,
-    /// 上次的体积缓存（既用来命中，也用来做落盘时的合并基底）
+    /// Previous size cache (used both for hits and as the merge base when writing back)
     pub cache: Option<Arc<HashMap<String, Entry>>>,
-    /// 是否允许用缓存跳过子树（false = 逐文件重算，但仍会把结果合并回缓存文件）
+    /// Whether the cache may skip subtrees (false = count every file, still merge into the cache file)
     pub use_cache: bool,
-    /// 扫描结束后把更新后的缓存写到哪里（None = 不落盘）
+    /// Where to write the updated cache afterwards (None = do not persist)
     pub save_to: Option<PathBuf>,
 }
 
-/// 默认计划：新建整棵树，不读缓存、不落盘。
+/// Default plan: build a fresh tree, no cache read, no write back.
 pub fn plan_plain() -> Plan {
     Plan {
         first_id: 1,
@@ -107,7 +107,7 @@ pub fn plan_plain() -> Plan {
     }
 }
 
-/// 启动一次完整扫描。调用前 UI 必须已经在 tree 中建好 id=0 的根节点。
+/// Start a full scan. The UI must already have built the id=0 root node.
 pub fn spawn_scan(root: PathBuf, plan: Plan) -> (Receiver<Msg>, Cancel) {
     let (tx, rx) = channel();
     let flag = Arc::new(AtomicBool::new(false));
@@ -131,9 +131,9 @@ struct Totals {
 struct Frame {
     id: u32,
     path: PathBuf,
-    /// 该目录自身的 LastWriteTime，用来做缓存键
+    /// The folder's own LastWriteTime, used as the cache key
     mtime: u64,
-    /// 目录是否真的能读出来；读失败（无权限/被占用）的目录体积不可信，不写缓存
+    /// Whether the folder could be read at all; unreadable folders (no permission / locked) are not cached
     opened: bool,
     own_bytes: u64,
     acc_bytes: u64,
@@ -143,7 +143,7 @@ struct Frame {
     acc_dirs: u64,
     own_errors: u32,
     acc_errors: u32,
-    /// 待进入的子目录（id, 路径, 目录自身的 mtime）
+    /// Sub-folders still to enter (id, path, the folder's own mtime)
     pending: Vec<(u32, PathBuf, u64)>,
     next: usize,
 }
@@ -192,7 +192,7 @@ fn run(root: PathBuf, tx: Sender<Msg>, cancel: Arc<AtomicBool>, plan: Plan) {
     let mut hit_bytes: u64 = 0;
     let mut recorded: Vec<(PathBuf, Entry)> = Vec::new();
 
-    // 根目录自身也要有 mtime：整树扫描时 UI 已经建好根节点，这里只用来记录缓存
+    // The root needs an mtime too: on a whole-tree scan the UI built it already, this is just for the cache record
     let root_mtime = std::fs::metadata(&root)
         .map(|m| mtime_secs(&m))
         .unwrap_or(0);
@@ -214,7 +214,7 @@ fn run(root: PathBuf, tx: Sender<Msg>, cancel: Arc<AtomicBool>, plan: Plan) {
     );
 
     loop {
-        // 周期性检查取消标志（每 64 次迭代一次，减少原子操作开销）
+        // Check the cancel flag periodically (every 64 iterations, to keep atomic traffic low)
         if ticks & 0x3F == 0 && cancel.load(Ordering::Relaxed) {
             cancelled = true;
             break;
@@ -269,11 +269,11 @@ fn run(root: PathBuf, tx: Sender<Msg>, cancel: Arc<AtomicBool>, plan: Plan) {
                     errors,
                     cached: false,
                 });
-                // 只有「整棵子树都数完了」的目录才进缓存：
-                // 帧是后序弹出的，弹出即代表这一层及其所有子孙都已统计完毕；
-                // 扫描被中途取消时，还压在栈上的目录根本不会走到这里，
-                // 所以不会出现「缓存了但没算完」的值。
-                // 目录本身读不出来（无权限）的也不写，否则会把 0 当成真值缓存下来。
+                // Only folders whose whole subtree was counted go into the cache:
+                // frames pop post-order, so popping means this layer and all its descendants are done;
+                // a cancelled scan never reaches here for folders still on the stack,
+                // so a "cached but unfinished" value cannot appear.
+                // Unreadable folders (no permission) are skipped too, otherwise 0 would be cached as real.
                 if f.opened {
                     recorded.push((
                         f.path,
@@ -318,7 +318,7 @@ fn run(root: PathBuf, tx: Sender<Msg>, cancel: Arc<AtomicBool>, plan: Plan) {
     flush(&tx, &mut batch);
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
-    // 落盘：把这次量到的目录体积合并进上一份缓存（其它盘的条目保留）
+    // Write back: merge this round's sizes into the previous cache (entries from other drives are kept)
     let mut cache_saved = true;
     if let Some(path) = &plan.save_to {
         let mut map = match &plan.cache {
@@ -372,8 +372,8 @@ fn push_frame(
                 };
                 let name_os = entry.file_name();
                 let name = name_os.to_string_lossy().into_owned();
-                // Windows 上 metadata()/file_type() 复用 FindFirstFile/FindNextFile 的缓存，
-                // 不会为每个文件额外发起系统调用。
+                // On Windows metadata()/file_type() reuse FindFirstFile/FindNextFile's buffer,
+                // so there is no extra system call per file.
                 let meta = entry.metadata();
                 let (is_dir, size, mtime, link) = match &meta {
                     Ok(m) => (
@@ -390,7 +390,7 @@ fn push_frame(
 
                 if is_dir {
                     let cid = *next_id;
-                    // 目录的 LastWriteTime 没变 → 上次的体积仍然有效，整棵子树都不用进去
+                    // Folder mtime unchanged -> the previous size still holds, the whole subtree can be skipped
                     if !link && let (Some(c), false) = (cache, mtime == 0) {
                         let child_path = path.join(&name_os);
                         if let Some(e) = c.get(&cache::key(&child_path)) {
@@ -416,7 +416,7 @@ fn push_frame(
                                     done: true,
                                     cached: true,
                                 });
-                                // 文件数/目录数也一并带上，否则列表里会显示 0 个文件
+                                // Carry the file / folder counts too, otherwise the row would read 0 files
                                 batch.push(Item::Size {
                                     id: cid,
                                     size: e.size,
@@ -437,7 +437,7 @@ fn push_frame(
                 if is_dir {
                     f.own_dirs += 1;
                     totals.dirs += 1;
-                    // 符号链接/目录联接不跟进：避免环和重复计数
+                    // Symlinks / junctions are not followed: avoids cycles and double counting
                     batch.push(Item::Node {
                         id: cid,
                         parent: id,

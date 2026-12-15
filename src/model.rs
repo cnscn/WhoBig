@@ -1,4 +1,4 @@
-//! 目录树数据结构：用扁平 arena + 索引表示整棵树，避免 Rc/RefCell 与深递归。
+//! Directory tree: a flat arena plus indices, avoiding Rc/RefCell and deep recursion.
 
 use std::path::PathBuf;
 
@@ -7,22 +7,22 @@ pub struct Node {
     pub name: String,
     pub parent: Option<u32>,
     pub children: Vec<u32>,
-    /// 文件为自身大小；目录为整棵子树累计（扫描完成前为 0）
+    /// Files: their own size. Folders: the whole subtree (0 until the scan finishes)
     pub size: u64,
-    /// 目录内（递归）文件数
+    /// Recursive file count
     pub files: u64,
-    /// 目录内（递归）子目录数
+    /// Recursive folder count
     pub dirs: u64,
-    /// 扫描中遇到的错误数（无权限等）
+    /// Errors hit while scanning (no permission, ...)
     pub errors: u32,
-    /// 修改时间（Unix 秒，0 表示未知）
+    /// Modified time (unix seconds, 0 = unknown)
     pub mtime: u64,
     pub is_dir: bool,
-    /// 子树是否已统计完成
+    /// Whether the subtree has been fully counted
     pub done: bool,
-    /// 符号链接 / 目录联接（不跟进去，避免死循环与重复计算）
+    /// Symlink / directory junction (not followed: avoids loops and double counting)
     pub link: bool,
-    /// 体积直接取自缓存（子项还没展开）
+    /// Size came straight from the cache (children not listed yet)
     pub cached: bool,
 }
 
@@ -70,7 +70,7 @@ impl Tree {
         &self.nodes[id as usize]
     }
 
-    /// 追加节点并挂到父节点上，返回其 id
+    /// Append a node under its parent and return its id
     pub fn push(&mut self, node: Node) -> u32 {
         let id = self.nodes.len() as u32;
         if let Some(p) = node.parent {
@@ -80,7 +80,7 @@ impl Tree {
         id
     }
 
-    /// 由节点 id 还原完整路径
+    /// Rebuild the full path from a node id
     pub fn path_of(&self, mut id: u32) -> PathBuf {
         let mut parts: Vec<&str> = Vec::new();
         loop {
