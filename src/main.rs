@@ -14,6 +14,7 @@ mod cache;
 mod i18n;
 mod model;
 mod scan;
+mod settings;
 mod util;
 
 use eframe::egui;
@@ -65,8 +66,8 @@ fn main() -> eframe::Result<()> {
     }
 
     // 界面语言先定下来：窗口标题要用，App 里的占位文案也要用
-    // 命令行 --en / --zh 优先；否则看编译时特性 default-en（发行版可以选默认英文）
-    let lang = lang_from_args(&args);
+    // 优先级：命令行 --en / --zh > 上次记住的选择 > 编译特性 default-en
+    let lang = lang_from_args(&args, settings::load().map(|s| s.english));
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1340.0, 850.0])
         .with_min_inner_size([960.0, 620.0])
@@ -94,13 +95,34 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// 界面语言从命令行与编译特性推出来：`--en` / `--zh` 优先，其次看 `default-en` 特性。
-fn lang_from_args(args: &[String]) -> Lang {
+/// 界面语言的优先级：命令行 `--en` / `--zh` > 上次记住的选择 > 编译特性 `default-en` > 中文
+fn lang_from_args(args: &[String], remembered: Option<bool>) -> Lang {
     if args.iter().any(|a| a == "--en" || a == "--english") {
         Lang::En
     } else if args.iter().any(|a| a == "--zh" || a == "--chinese") {
         Lang::Zh
-    } else if cfg!(feature = "default-en") {
+    } else if let Some(english) = remembered {
+        if english { Lang::En } else { Lang::Zh }
+    } else {
+        default_lang()
+    }
+}
+
+/// 状态栏 `By Cnscn` 徽章点开去哪：默认 GitHub，Gitee 发行版用 `gitee-link` 特性指回 Gitee
+#[cfg(feature = "gitee-link")]
+const BADGE_URL: &str = "https://gitee.com/cnscn/whobig";
+#[cfg(not(feature = "gitee-link"))]
+const BADGE_URL: &str = "https://github.com/cnscn/WhoBig";
+
+/// 深色主题的优先级：命令行 `--dark` > 上次记住的选择（`--light` 可临时压掉记忆）
+fn dark_from_args(args: &[String], remembered: Option<bool>) -> bool {
+    args.iter().any(|a| a == "--dark")
+        || (remembered.unwrap_or(false) && !args.iter().any(|a| a == "--light"))
+}
+
+/// 没有任何输入（命令行与记忆都没有）时的语言：由编译特性 `default-en` 决定
+fn default_lang() -> Lang {
+    if cfg!(feature = "default-en") {
         Lang::En
     } else {
         Lang::Zh
@@ -462,13 +484,16 @@ impl App {
 
     fn new() -> Self {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        // 界面语言：命令行 --en / --zh 优先；都不给就看编译特性 default-en
+        // 上次记住的语言 / 主题（用户切过一次就存下来了）
+        let remembered = settings::load();
+        // 界面语言：命令行 --en / --zh 优先，其次上次的选择，再其次编译特性
         // （要在造 App 之前定下来，占位文案用得到）
-        let lang = lang_from_args(&args);
+        let lang = lang_from_args(&args, remembered.map(|s| s.english));
         i18n::set_current(lang);
         let mut app = App::blank();
         app.lang = lang;
-        app.dark_mode = args.iter().any(|a| a == "--dark");
+        // 主题：--dark 优先，否则沿用上次的选择
+        app.dark_mode = dark_from_args(&args, remembered.map(|s| s.dark));
         let no_cache = args.iter().any(|a| a == "--no-cache");
         let drives = app.drives.clone();
         // 默认路径：C 盘根目录（「C 盘满了」是最常见的场景），没有 C 就用第一个盘
@@ -881,6 +906,14 @@ impl App {
     fn flash(&mut self, msg: impl Into<String>) {
         self.message = msg.into();
         self.message_until = Some(Instant::now() + Duration::from_secs(4));
+    }
+
+    /// 把当前的语言 / 主题记到磁盘，下次启动沿用
+    fn save_prefs(&self) {
+        settings::save(&settings::Settings {
+            english: self.lang == Lang::En,
+            dark: self.dark_mode,
+        });
     }
 
     // ---------------- 磁盘变化监视 ----------------
@@ -1508,6 +1541,7 @@ impl App {
                         .clicked()
                     {
                         self.dark_mode = !self.dark_mode;
+                        self.save_prefs();
                     }
                     // 语言切换：按钮上写的是「另一个语言」
                     if ui
@@ -1522,6 +1556,7 @@ impl App {
                         let next = lang.other();
                         self.lang = next;
                         i18n::set_current(next);
+                        self.save_prefs();
                     }
                 });
             });
@@ -1942,7 +1977,7 @@ impl App {
                         ui.ctx().request_repaint();
                     }
                     if brand.clicked() {
-                        open_url("https://github.com/cnscn/WhoBig");
+                        open_url(BADGE_URL);
                     }
                     if let Some((total, free)) = self.disk {
                         ui.label(
@@ -2985,6 +3020,60 @@ fn size_tint(ui: &egui::Ui, bytes: u64) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 语言优先级：命令行 > 上次记忆 > 编译特性，且记忆能被命令行显式覆盖
+    #[test]
+    fn language_priority_prefers_args_then_memory() {
+        let none = vec![];
+        let en = vec!["--en".to_string()];
+        let zh = vec!["--zh".to_string()];
+
+        // 记忆优先于编译特性
+        assert_eq!(lang_from_args(&none, None), default_lang());
+        assert_eq!(lang_from_args(&none, Some(true)), Lang::En);
+        assert_eq!(lang_from_args(&none, Some(false)), Lang::Zh);
+
+        // 命令行压过记忆
+        assert_eq!(lang_from_args(&en, Some(false)), Lang::En);
+        assert_eq!(lang_from_args(&zh, Some(true)), Lang::Zh);
+    }
+
+    /// 记住的主题能跨启动生效，且 --light 能临时压掉它
+    #[test]
+    fn remembered_theme_is_restored_and_can_be_overridden() {
+        let args = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!dark_from_args(&args(&[]), None));
+        assert!(dark_from_args(&args(&[]), Some(true)));
+        assert!(!dark_from_args(&args(&["--light"]), Some(true)));
+        assert!(dark_from_args(&args(&["--dark"]), Some(false)));
+    }
+
+    /// 切换语言 / 主题后写盘，下一次读回来就是刚才的选择
+    #[test]
+    fn toggling_writes_settings_and_survives_reload() {
+        let dir = std::env::temp_dir().join(format!("whobig-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("settings.txt");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 用 WHOBIG_SETTINGS 把落盘位置指到临时目录，别碰用户真实配置
+        unsafe { std::env::set_var("WHOBIG_SETTINGS", &file) };
+
+        let mut app = App::blank();
+        app.dark_mode = false;
+        assert_eq!(app.lang, Lang::Zh);
+        app.dark_mode = true;
+        app.lang = Lang::En;
+        app.save_prefs();
+
+        let back = settings::load().expect("应该能读回刚存的选择");
+        assert!(back.english);
+        assert!(back.dark);
+        assert_eq!(lang_from_args(&[], Some(back.english)), Lang::En);
+        assert!(dark_from_args(&[], Some(back.dark)));
+
+        unsafe { std::env::remove_var("WHOBIG_SETTINGS") };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 构造一棵固定的小树：
     /// 0 根
